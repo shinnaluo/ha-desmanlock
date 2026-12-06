@@ -168,8 +168,8 @@ actions:
 
 ### 手动安装
 
-1. 到 [本项目 Releases](https://github.com/shinnaluo/ha-desmanlock/releases) 下载最新版本，或直接克隆仓库 `git clone https://github.com/shinnaluo/ha-desmanlock.git`。
-2. 将 `custom_components/desmanlock` 目录复制到 Home Assistant 配置目录下的 `custom_components`：
+1. 到 [本项目 Releases](https://github.com/shinnaluo/ha-desmanlock/releases) 下载最新版本的 `desmanlock.zip`，或直接克隆仓库 `git clone https://github.com/shinnaluo/ha-desmanlock.git`。
+2. 把 `desmanlock.zip` 解压到 Home Assistant 配置目录（压缩包里已经是 `custom_components/desmanlock/...` 的层级），或手工把 `custom_components/desmanlock` 目录复制过去：
 
    ```text
    <config>/custom_components/desmanlock/

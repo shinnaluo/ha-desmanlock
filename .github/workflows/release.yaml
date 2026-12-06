@@ -16,8 +16,9 @@ jobs:
 
       - name: ZIP Component Dir
         run: |
-          cd ${{ github.workspace }}/custom_components/desmanlock
-          zip -r desmanlock.zip ./
+          # Keep the custom_components/desmanlock prefix so the archive can be
+          # extracted straight into the Home Assistant config directory.
+          zip -r desmanlock.zip custom_components/desmanlock
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
