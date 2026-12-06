@@ -22,7 +22,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install tooling
-        run: python -m pip install --upgrade ruff
+        # Pinned: ruff adds rules in almost every release, and an unpinned
+        # upgrade turns unrelated pull requests red overnight. Bump this
+        # together with the version used locally.
+        run: python -m pip install "ruff==0.17.6"
 
       - name: Ruff
         run: ruff check custom_components

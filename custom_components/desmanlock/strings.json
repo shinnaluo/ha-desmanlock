@@ -68,17 +68,7 @@
     },
     "event": {
       "unlock": {
-        "name": "Unlock event",
-        "state_attributes": {
-          "person": {"name": "Person"},
-          "finger": {"name": "Finger"},
-          "hand": {"name": "Hand"},
-          "method": {"name": "Method"},
-          "date": {"name": "Date"},
-          "time": {"name": "Time"},
-          "datetime": {"name": "Timestamp"},
-          "content": {"name": "Raw log content"}
-        }
+        "name": "Unlock event"
       }
     },
     "binary_sensor": {

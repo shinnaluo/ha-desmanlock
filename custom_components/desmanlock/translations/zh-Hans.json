@@ -68,17 +68,7 @@
     },
     "event": {
       "unlock": {
-        "name": "开锁事件",
-        "state_attributes": {
-          "person": {"name": "开锁人"},
-          "finger": {"name": "指纹"},
-          "hand": {"name": "左右手"},
-          "method": {"name": "开锁方式"},
-          "date": {"name": "日期"},
-          "time": {"name": "时间"},
-          "datetime": {"name": "发生时间"},
-          "content": {"name": "原始记录"}
-        }
+        "name": "开锁事件"
       }
     },
     "binary_sensor": {
