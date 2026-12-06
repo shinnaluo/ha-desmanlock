@@ -143,6 +143,11 @@ class DesmanLockApiClient:
         login: bool = False,
     ) -> Any:
         url = f"{BASE_URL}{path}"
+        # Remember which token this request used: when several concurrent
+        # calls hit an expired session, only the first one may drop it, or a
+        # late failure would discard the token another thread just refreshed
+        # and force a redundant login (the vendor limits concurrent devices).
+        token_used = self.token
         try:
             response = self._session.request(
                 method,
@@ -159,7 +164,7 @@ class DesmanLockApiClient:
         except requests.HTTPError as err:
             status = err.response.status_code if err.response is not None else None
             if auth and status in (401, 403):
-                self.token = None
+                self._drop_token(token_used)
                 raise DesmanLockAuthError("Desman API login has expired") from err
             raise DesmanLockApiError(f"Desman API returned HTTP {status}") from err
         except requests.RequestException as err:
@@ -214,7 +219,7 @@ class DesmanLockApiClient:
                 code,
                 message,
             )
-            self.token = None
+            self._drop_token(token_used)
             raise DesmanLockAuthError(message)
 
         _LOGGER.debug(
@@ -224,6 +229,11 @@ class DesmanLockApiClient:
             message,
         )
         raise DesmanLockResponseError(message, code=code)
+
+    def _drop_token(self, token_used: str | None) -> None:
+        """Discard the token only if nobody refreshed it in the meantime."""
+        if self.token == token_used:
+            self.token = None
 
     def _refresh_token(self, stale_token: str | None) -> None:
         """Log in once even when several threads hit an expired token at once.
@@ -655,21 +665,23 @@ class DesmanLockApiClient:
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """Perform authenticated GET request, refreshing token once if needed."""
         self.ensure_token()
+        token_used = self.token
         try:
             return self._request("GET", path, params=params)
         except DesmanLockAuthError:
             _LOGGER.debug("Authentication expired; logging in again")
-            self._refresh_token(self.token)
+            self._refresh_token(token_used)
             return self._request("GET", path, params=params)
 
     def post(self, path: str, data: dict[str, Any] | None = None) -> Any:
         """Perform authenticated POST request, refreshing token once if needed."""
         self.ensure_token()
+        token_used = self.token
         try:
             return self._request("POST", path, data=data)
         except DesmanLockAuthError:
             _LOGGER.debug("Authentication expired; logging in again")
-            self._refresh_token(self.token)
+            self._refresh_token(token_used)
             return self._request("POST", path, data=data)
 
     def lock_list(self) -> list[dict[str, Any]]:

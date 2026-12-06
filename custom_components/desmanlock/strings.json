@@ -224,6 +224,9 @@
     "no_loaded_entry": {
       "message": "No loaded Desman Lock entry is available."
     },
+    "lock_not_loaded": {
+      "message": "No loaded Desman Lock entry matches lock_id {lock_id}."
+    },
     "missing_lock_id": {
       "message": "This config entry has no lock ID. Remove the integration and add it again."
     }

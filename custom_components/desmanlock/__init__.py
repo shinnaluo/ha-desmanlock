@@ -299,12 +299,20 @@ def _coordinator_from_call(hass: HomeAssistant, call: ServiceCall) -> DesmanLock
             translation_key="lock_id_required",
             translation_placeholders={"available": available},
         )
-    for entry in entries:
-        if entry.state is not ConfigEntryState.LOADED:
-            continue
+    for entry in loaded_entries:
         coordinator = entry.runtime_data
         if not requested_lock_id or str(coordinator.lock_id) == str(requested_lock_id):
             return coordinator
+    # Distinguish "that lock is not loaded" from "no entry is loaded at all":
+    # the first one is a wrong lock_id in the service call, the second one is a
+    # setup problem, and the old single message sent users hunting for the
+    # wrong cause.
+    if requested_lock_id and loaded_entries:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="lock_not_loaded",
+            translation_placeholders={"lock_id": str(requested_lock_id)},
+        )
     raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_loaded_entry")
 
 

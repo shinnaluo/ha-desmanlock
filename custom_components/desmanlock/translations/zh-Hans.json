@@ -178,6 +178,7 @@
     "snapshot_unavailable": {"message": "抓拍图暂不可用：{reason}"},
     "lock_id_required": {"message": "配置了多把门锁，请指定 lock_id。可用：{available}。"},
     "no_loaded_entry": {"message": "没有已加载的德施曼门锁配置。"},
+    "lock_not_loaded": {"message": "没有与 lock_id {lock_id} 匹配的已加载条目。"},
     "missing_lock_id": {"message": "该配置条目没有门锁 ID，请删除集成后重新添加。"}
   },
   "services": {
