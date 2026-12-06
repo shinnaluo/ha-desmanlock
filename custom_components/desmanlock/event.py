@@ -62,3 +62,7 @@ class DesmanLockUnlockEvent(DesmanLockEntity, EventEntity):
         if str(event.data.get("lock_id")) != self.lock_id:
             return
         self._trigger_event(UNLOCK_EVENT_TYPE, {key: event.data.get(key) for key in _EVENT_ATTRIBUTE_KEYS})
+        # ``EventEntity._trigger_event`` only stores the payload; the state is
+        # written here so the entity fires immediately instead of waiting for
+        # the next coordinator refresh.
+        self.async_write_ha_state()

@@ -88,8 +88,16 @@ def latest_open_time_record(records: list[dict] | None) -> dict[str, Any]:
     return {}
 
 
-def latest_open_user_record(records: list[dict] | None) -> dict[str, Any]:
-    """Return the latest opener and the matching open-door record."""
+def open_user_records(records: list[dict] | None) -> list[dict[str, Any]]:
+    """Return every open-door record that names an opener, newest first.
+
+    Doorbell rings and ``自动上锁`` entries never name an opener, so they are not
+    unlock events and are filtered out here. The result is sorted by timestamp
+    instead of trusting the cloud to return days and details newest-first: the
+    unlock dispatcher treats the head of this list as "the latest record", and
+    an ordering surprise would either drop a real unlock or replay old ones.
+    """
+    found: list[dict[str, Any]] = []
     for day in records or []:
         day = day or {}
         for detail in day.get("logDetails") or []:
@@ -97,8 +105,17 @@ def latest_open_user_record(records: list[dict] | None) -> dict[str, Any]:
                 continue
             user = extract_open_user(detail.get("content"))
             if user:
-                return _record_with_datetime(day, detail, user)
-    return {}
+                found.append(_record_with_datetime(day, detail, user))
+    # ``datetime`` is a sortable ``YYYY-MM-DD HH:MM`` string; records without a
+    # timestamp keep their relative position at the end.
+    found.sort(key=lambda item: str(item.get("datetime") or ""), reverse=True)
+    return found
+
+
+def latest_open_user_record(records: list[dict] | None) -> dict[str, Any]:
+    """Return the latest opener and the matching open-door record."""
+    found = open_user_records(records)
+    return found[0] if found else {}
 
 
 def _record_with_datetime(

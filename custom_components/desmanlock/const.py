@@ -20,6 +20,12 @@ MAX_SCAN_INTERVAL = 3600
 # automations can trigger on "who opened the door" instead of polling a sensor.
 EVENT_UNLOCK = "desmanlock_unlock"
 UNLOCK_EVENT_TYPE = "unlock"
+# How many unseen unlocks a single poll may publish. A long network outage can
+# leave a page full of records; firing all of them at once would flip every
+# automation at the same moment.
+MAX_UNLOCK_EVENTS_PER_POLL = 5
+# Number of already-reported unlock keys kept to de-duplicate page shifts.
+UNLOCK_KEY_HISTORY = 50
 
 # The Desman app pages the log list 20 records per page. Older versions of this
 # integration requested 5, which silently dropped unlocks when several people

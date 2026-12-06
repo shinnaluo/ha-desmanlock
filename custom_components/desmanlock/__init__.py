@@ -30,6 +30,8 @@ from .const import (
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DEFAULT_UNLOCK_HOLD_SECONDS,
     DOMAIN,
+    MAX_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
     PLATFORMS,
     SERVICE_ADD_DIGIT_PASSWORD,
     SERVICE_CLEANUP_SNAPSHOTS,
@@ -75,11 +77,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -
         region_id=config.get(CONF_REGION_ID, DEFAULT_REGION_ID),
         hass=hass,
     )
+    scan_interval = int(config.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
+    # Options written by an older version (or hand-edited storage) can carry a
+    # value outside the range the options form allows. Clamp instead of letting
+    # the coordinator poll once per second.
+    clamped = min(MAX_SCAN_INTERVAL, max(MIN_SCAN_INTERVAL, scan_interval))
+    if clamped != scan_interval:
+        _LOGGER.warning(
+            "Configured scan interval %ss is outside %s-%ss, using %ss",
+            scan_interval,
+            MIN_SCAN_INTERVAL,
+            MAX_SCAN_INTERVAL,
+            clamped,
+        )
+        scan_interval = clamped
     coordinator = DesmanLockDataUpdateCoordinator(
         hass,
         api,
         lock_id,
-        int(config.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
+        scan_interval,
         int(config.get(CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS)),
     )
     await coordinator.async_config_entry_first_refresh()

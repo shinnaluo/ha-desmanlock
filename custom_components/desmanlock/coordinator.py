@@ -23,14 +23,16 @@ from .const import (
     LOG_TYPE_ACTION,
     LOG_TYPE_ALARM,
     LOG_TYPE_OPEN_DOOR,
+    MAX_UNLOCK_EVENTS_PER_POLL,
     RECORD_PAGE_SIZE,
     RECORD_PAGE_SIZE_FALLBACK,
+    UNLOCK_KEY_HISTORY,
 )
 from .exceptions import DesmanLockAuthError
 from .helpers import (
     AUTO_LOCK_TEXT,
     latest_open_time_record,
-    latest_open_user_record,
+    open_user_records,
     parse_log_datetime,
     resolve_lock_state,
     unlock_event_key,
@@ -65,11 +67,12 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_unlock_at: datetime | None = None
         self._unlock_hold_cancel: Callable[[], None] | None = None
         self._log_hold_cancel: Callable[[], None] | None = None
-        # De-duplication key of the newest unlock record already reported.
-        # ``None`` means "no baseline yet": the first successful poll only
-        # records the key, so restarting Home Assistant does not replay the
-        # last unlock of yesterday as if it just happened.
-        self._last_unlock_key: str | None = None
+        # Unlock records already reported as events, newest last. The first
+        # poll only fills this list, so restarting Home Assistant does not
+        # replay yesterday's unlock. Bounded by UNLOCK_KEY_HISTORY to survive
+        # page shifts.
+        self._seen_unlock_keys: list[str] = []
+        self._unlock_primed = False
         self._last_unlock_time: datetime | None = None
         self._record_page_size = RECORD_PAGE_SIZE
         self._record_failures = 0
@@ -303,35 +306,64 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _async_dispatch_unlock(self, records: list[dict[str, Any]] | None, lock_name: str | None) -> None:
-        """Fire the unlock event when a new unlock record shows up in the log.
+        """Fire the unlock event for every unlock record not reported yet.
 
-        Only records that name an opener count: an ``自动上锁`` entry is a
-        state change, not somebody opening the door, and the doorbell ring is
-        not an unlock either.
+        The page is newest-first, so all new records are published oldest-first
+        to keep the automation order chronological. The first poll after a
+        restart only records the current page as already seen: replaying a day
+        of history as fresh events would switch every light in the house on.
         """
-        record = latest_open_user_record(records)
-        if not record:
+        page = open_user_records(records)
+        if not page:
             return
-        key = unlock_event_key(record)
-        if key == self._last_unlock_key:
+        keys = [unlock_event_key(record) for record in page]
+        if not self._unlock_primed:
+            self._unlock_primed = True
+            self._remember_unlock_keys(page)
             return
-        logged_at = parse_log_datetime(record.get("datetime"))
-        # A page shift can make a record that is older than the baseline the
-        # "newest" one in the response. Never report it as a new unlock.
-        if self._last_unlock_time is not None and logged_at is not None and logged_at < self._last_unlock_time:
-            return
-        previous = self._last_unlock_key
-        self._last_unlock_key = key
-        if logged_at is not None:
-            self._last_unlock_time = logged_at
-        # The first poll after startup only establishes the baseline, so a
-        # restart never replays the last stored unlock as a fresh event.
-        if previous is None:
-            return
-        payload = unlock_event_payload(record)
-        payload["lock_id"] = self.lock_id
-        payload["lock_name"] = lock_name
-        self.hass.bus.async_fire(EVENT_UNLOCK, payload)
+
+        fresh: list[dict[str, Any]] = []
+        for record, key in zip(page, keys, strict=True):
+            if key in self._seen_unlock_keys:
+                continue
+            logged_at = parse_log_datetime(record.get("datetime"))
+            # A record older than the newest one already reported is a page
+            # shift, not a new unlock.
+            if self._last_unlock_time is not None and logged_at is not None and logged_at < self._last_unlock_time:
+                continue
+            fresh.append(record)
+
+        if len(fresh) > MAX_UNLOCK_EVENTS_PER_POLL:
+            _LOGGER.debug(
+                "Lock %s reported %d unseen unlocks at once, publishing the newest %d",
+                self.lock_id,
+                len(fresh),
+                MAX_UNLOCK_EVENTS_PER_POLL,
+            )
+            fresh = fresh[:MAX_UNLOCK_EVENTS_PER_POLL]
+
+        for record in reversed(fresh):
+            payload = unlock_event_payload(record)
+            payload["lock_id"] = self.lock_id
+            payload["lock_name"] = lock_name
+            self.hass.bus.async_fire(EVENT_UNLOCK, payload)
+
+        self._remember_unlock_keys(page)
+
+    @callback
+    def _remember_unlock_keys(self, page: list[dict[str, Any]]) -> None:
+        """Track reported records and advance the newest known timestamp."""
+        for record in reversed(page):
+            key = unlock_event_key(record)
+            if key not in self._seen_unlock_keys:
+                self._seen_unlock_keys.append(key)
+        overflow = len(self._seen_unlock_keys) - UNLOCK_KEY_HISTORY
+        if overflow > 0:
+            del self._seen_unlock_keys[:overflow]
+        for record in page:
+            logged_at = parse_log_datetime(record.get("datetime"))
+            if logged_at is not None and (self._last_unlock_time is None or logged_at > self._last_unlock_time):
+                self._last_unlock_time = logged_at
 
     def _select_lock(self, locks: list[dict[str, Any]]) -> dict[str, Any]:
         """Select the configured lock.
