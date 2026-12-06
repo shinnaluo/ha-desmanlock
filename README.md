@@ -175,12 +175,14 @@ logger:
 ```bash
 python -m pip install ruff
 ruff check custom_components
+ruff format --check custom_components
 python -m compileall -q custom_components
 ```
 
 - `Validate` 工作流会跑 ruff、字节码编译，并检查 `manifest.json` 版本是否为 semver、`strings.json` 与 `translations/zh-Hans.json` 的键是否完全对称、`hacs.json` 与 `manifest.json` 名称是否一致。
-- 版本号三处同步：`manifest.json` 的 `version`、`hacs.json` 的最低 HA 版本声明、`vX.Y.Z` 标签。打标签会触发 `Release` 工作流打包 `desmanlock.zip`。
-- 修改文案时请同时更新 `strings.json`（英文源）与 `translations/zh-Hans.json`，否则 CI 会失败。
+- 发版只需两步：把 `manifest.json` 的 `version` 改成新的 `X.Y.Z`，推一个同名的 `vX.Y.Z` 标签。标签会触发 `Release` 工作流，自动打包 `custom_components/desmanlock` 为 `desmanlock.zip` 并挂到 Release 上。
+- `hacs.json` 里的 `homeassistant` 是最低支持的 HA 版本，和集成版本号无关，只在需要抬高门槛时才改。
+- 修改文案时请同时更新 `strings.json`（英文源）与 `translations/zh-Hans.json`，否则 CI 会失败；服务名与字段说明也写在这两个文件里，`services.yaml` 只保留 selector。
 - 历史遗留：实验性 `camera.py`（LinkVisual 直播）在 v0.5.0 移除，需要时可用 `git show v0.4.0:custom_components/desmanlock/camera.py` 取回。
 
 ## 免责声明
