@@ -1,9 +1,9 @@
-# Test dependencies. The tests import the integration package, which imports
-# Home Assistant itself, so a CI run installs HA here.
+# Test dependencies. The tests import the integration's pure submodules, which
+# import Home Assistant itself, so a CI run installs HA here.
 #
 # homeassistant is pinned so a new HA release cannot turn the test job red on
-# its own; bump it together with the version validated locally. The committed
-# `bleak-retry-connector` floor mirrors manifest.json (it pulls `bleak`).
+# its own; bump it together with the version validated locally. Nothing else is
+# needed: conftest.py registers the integration package without running its
+# __init__, so the bluetooth/usb requirement chain never loads.
 homeassistant==2026.2.3
-bleak-retry-connector>=3.6.0
 pytest>=8.0

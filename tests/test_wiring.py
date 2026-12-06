@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import sys
 
 from homeassistant.components.event import EventEntity
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from custom_components.desmanlock import const
 from custom_components.desmanlock.diagnostics import TO_REDACT
-from custom_components.desmanlock.event import DesmanLockUnlockEvent
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMPONENT = ROOT / "custom_components" / "desmanlock"
@@ -30,12 +30,23 @@ def test_manifest_version_is_semver_and_matches_hacs():
     assert hacs["name"] == manifest["name"]
 
 
-def test_event_entity_restores_its_last_event():
-    # HA restores the last event through EventEntity + RestoreEntity, so the
-    # entity must keep inheriting EventEntity (and not re-implement the state).
-    assert issubclass(DesmanLockUnlockEvent, EventEntity)
-    assert issubclass(DesmanLockUnlockEvent, RestoreEntity)
-    assert "extra_restore_state_data" in dir(EventEntity)
+def test_tests_do_not_import_the_integration_init():
+    # conftest registers the packages without executing __init__, which is what
+    # keeps `pip install -r requirements-test.txt` enough for CI.
+    import custom_components.desmanlock.helpers  # noqa: F401
+
+    assert "custom_components.desmanlock.coordinator" not in sys.modules
+
+
+def test_event_entity_keeps_home_assistant_restore_support():
+    # HA restores the last event in EventEntity.async_internal_added_to_hass via
+    # extra_restore_state_data, so the entity must keep inheriting EventEntity
+    # (and must not re-implement the state on its own).
+    source = (COMPONENT / "event.py").read_text(encoding="utf-8")
+
+    assert issubclass(EventEntity, RestoreEntity)
+    assert "extra_restore_state_data" in EventEntity.__dict__
+    assert "class DesmanLockUnlockEvent(DesmanLockEntity, EventEntity):" in source
 
 
 def test_diagnostics_redacts_credentials():
