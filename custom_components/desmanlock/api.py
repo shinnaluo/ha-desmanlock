@@ -77,9 +77,7 @@ _LOGGER = logging.getLogger(__name__)
 def _is_auth_error(code: str, message: str) -> bool:
     """Return whether an API error indicates an expired login session."""
     return (
-        code in _AUTH_ERROR_CODES
-        or "token" in message.lower()
-        or any(text in message for text in _AUTH_ERROR_MESSAGES)
+        code in _AUTH_ERROR_CODES or "token" in message.lower() or any(text in message for text in _AUTH_ERROR_MESSAGES)
     )
 
 
@@ -94,21 +92,11 @@ class DesmanLockApiClient:
     # executor instead of an untracked per-call thread.
     hass: HomeAssistant | None = None
     token: str | None = None
-    _session_local: Any = field(
-        default_factory=local, init=False, repr=False, compare=False
-    )
-    _login_lock: Lock = field(
-        default_factory=Lock, init=False, repr=False, compare=False
-    )
-    _iot_token: str | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
-    _iot_token_expires_at: float = field(
-        default=0, init=False, repr=False, compare=False
-    )
-    _ali_auth_lock: Lock = field(
-        default_factory=Lock, init=False, repr=False, compare=False
-    )
+    _session_local: Any = field(default_factory=local, init=False, repr=False, compare=False)
+    _login_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _iot_token: str | None = field(default=None, init=False, repr=False, compare=False)
+    _iot_token_expires_at: float = field(default=0, init=False, repr=False, compare=False)
+    _ali_auth_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
 
     @property
     def _session(self) -> requests.Session:
@@ -175,9 +163,7 @@ class DesmanLockApiClient:
                 raise DesmanLockAuthError("Desman API login has expired") from err
             raise DesmanLockApiError(f"Desman API returned HTTP {status}") from err
         except requests.RequestException as err:
-            raise DesmanLockApiError(
-                f"Desman API request failed: {type(err).__name__}"
-            ) from err
+            raise DesmanLockApiError(f"Desman API request failed: {type(err).__name__}") from err
         except (ValueError, TypeError) as err:
             raise DesmanLockApiError("Desman API returned invalid JSON") from err
         _LOGGER.debug(
@@ -212,9 +198,7 @@ class DesmanLockApiClient:
             if code in _LOGIN_INVALID_CREDENTIAL_CODES or any(
                 hint in message for hint in _LOGIN_INVALID_CREDENTIAL_HINTS
             ):
-                _LOGGER.warning(
-                    "Desman login rejected: code=%s message=%s", code, message
-                )
+                _LOGGER.warning("Desman login rejected: code=%s message=%s", code, message)
                 raise DesmanLockAuthError(message)
             _LOGGER.warning(
                 "Desman login endpoint rejected the request: code=%s message=%s",
@@ -264,9 +248,7 @@ class DesmanLockApiClient:
             "Logging in to Desman API for account %s",
             hashlib.sha256(self.phone.encode()).hexdigest()[:8],
         )
-        password_md5 = hashlib.md5(
-            self.password.encode(), usedforsecurity=False
-        ).hexdigest()
+        password_md5 = hashlib.md5(self.password.encode(), usedforsecurity=False).hexdigest()
         data = self._request(
             "POST",
             "/nyuwa/login/passWord",
@@ -299,28 +281,26 @@ class DesmanLockApiClient:
         form: dict[str, str] | None = None,
     ) -> tuple[str, str]:
         """Return the signature used by Alibaba Cloud API Gateway."""
-        signed_headers = sorted(
-            name for name in headers if name.startswith("x-ca-")
-        )
+        signed_headers = sorted(name for name in headers if name.startswith("x-ca-"))
         resource_params = {**(query or {}), **(form or {})}
         resource = path
         if resource_params:
             resource += "?" + "&".join(
-                key + (f"={value}" if value else "")
-                for key, value in sorted(resource_params.items())
+                key + (f"={value}" if value else "") for key, value in sorted(resource_params.items())
             )
-        string_to_sign = "\n".join(
-            (
-                method,
-                headers.get("accept", ""),
-                headers.get("content-md5", ""),
-                headers.get("content-type", ""),
-                headers.get("date", ""),
+        string_to_sign = (
+            "\n".join(
+                (
+                    method,
+                    headers.get("accept", ""),
+                    headers.get("content-md5", ""),
+                    headers.get("content-type", ""),
+                    headers.get("date", ""),
+                )
             )
-        ) + "\n"
-        string_to_sign += "".join(
-            f"{name}:{headers[name]}\n" for name in signed_headers
+            + "\n"
         )
+        string_to_sign += "".join(f"{name}:{headers[name]}\n" for name in signed_headers)
         string_to_sign += resource
         signature = base64.b64encode(
             hmac.new(
@@ -356,12 +336,8 @@ class DesmanLockApiClient:
             "CA_VERSION": "1",
         }
         if body:
-            headers["content-md5"] = base64.b64encode(
-                hashlib.md5(body).digest()
-            ).decode()
-        signature, signed_headers = cls._ali_signature(
-            "POST", path, headers, query=query, form=form
-        )
+            headers["content-md5"] = base64.b64encode(hashlib.md5(body).digest()).decode()
+        signature, signed_headers = cls._ali_signature("POST", path, headers, query=query, form=form)
         headers["x-ca-signature-headers"] = signed_headers
         headers["x-ca-signature"] = signature
         return headers
@@ -373,9 +349,7 @@ class DesmanLockApiClient:
             response.raise_for_status()
             payload = response.json()
         except requests.RequestException as err:
-            raise DesmanLockApiError(
-                f"Alibaba API request failed: {type(err).__name__}"
-            ) from err
+            raise DesmanLockApiError(f"Alibaba API request failed: {type(err).__name__}") from err
         except (ValueError, TypeError) as err:
             raise DesmanLockApiError("Alibaba API returned invalid JSON") from err
         if not isinstance(payload, dict):
@@ -405,11 +379,7 @@ class DesmanLockApiClient:
                 "packageName": "com.dsm.secondlock",
             },
         }
-        form = {
-            "loginByOauthRequest": json.dumps(
-                request, separators=(",", ":"), ensure_ascii=False
-            )
-        }
+        form = {"loginByOauthRequest": json.dumps(request, separators=(",", ":"), ensure_ascii=False)}
         try:
             response = self._session.post(
                 f"https://{_ALI_OPEN_ACCOUNT_HOST}{path}",
@@ -423,17 +393,13 @@ class DesmanLockApiClient:
                 timeout=REQUEST_TIMEOUT,
             )
         except requests.RequestException as err:
-            raise DesmanLockApiError(
-                f"Alibaba OpenAccount request failed: {type(err).__name__}"
-            ) from err
+            raise DesmanLockApiError(f"Alibaba OpenAccount request failed: {type(err).__name__}") from err
         payload = self._unwrap_ali_response(response)
         if payload.get("code") != 1:
             message = str(payload.get("message") or payload.get("code") or "")
             if _is_auth_error(str(payload.get("code") or ""), message):
                 raise DesmanLockAuthError(message)
-            raise DesmanLockApiError(
-                f"Alibaba OpenAccount login failed: {message}"
-            )
+            raise DesmanLockApiError(f"Alibaba OpenAccount login failed: {message}")
         login = (payload.get("data") or {}).get("loginSuccessResult") or {}
         if not (session_id := login.get("sid")):
             raise DesmanLockApiError("Alibaba OpenAccount response contains no sid")
@@ -458,9 +424,7 @@ class DesmanLockApiClient:
             "request": request,
             "params": params,
         }
-        body = json.dumps(
-            payload, separators=(",", ":"), ensure_ascii=False
-        ).encode()
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
         query = {"x-ca-request-id": request_id}
         try:
             response = self._session.post(
@@ -477,9 +441,7 @@ class DesmanLockApiClient:
                 timeout=REQUEST_TIMEOUT,
             )
         except requests.RequestException as err:
-            raise DesmanLockApiError(
-                f"Alibaba IoT request failed: {type(err).__name__}"
-            ) from err
+            raise DesmanLockApiError(f"Alibaba IoT request failed: {type(err).__name__}") from err
         return self._unwrap_ali_response(response)
 
     def _create_iot_token(self) -> tuple[str, int]:
@@ -497,9 +459,7 @@ class DesmanLockApiClient:
             },
         )
         if payload.get("code") != 200:
-            raise DesmanLockApiError(
-                f"Alibaba IoT login failed: {payload.get('message') or payload.get('code')}"
-            )
+            raise DesmanLockApiError(f"Alibaba IoT login failed: {payload.get('message') or payload.get('code')}")
         data = payload.get("data") or {}
         if not (iot_token := data.get("iotToken")):
             raise DesmanLockApiError("Alibaba IoT response contains no iotToken")
@@ -528,9 +488,7 @@ class DesmanLockApiClient:
                 self.login()
                 token, expires_in = self._create_iot_token()
             self._iot_token = token
-            self._iot_token_expires_at = time.monotonic() + max(
-                1, min(expires_in - 60, 3600)
-            )
+            self._iot_token_expires_at = time.monotonic() + max(1, min(expires_in - 60, 3600))
             return token
 
     def picture_url(self, iot_id: str, picture_id: str) -> str:
@@ -550,50 +508,34 @@ class DesmanLockApiClient:
             if code == 200:
                 pictures = (payload.get("data") or {}).get("pictureList") or []
                 if not pictures:
-                    raise DesmanLockApiError(
-                        "Alibaba picture response contains no picture"
-                    )
+                    raise DesmanLockApiError("Alibaba picture response contains no picture")
                 picture = pictures[0]
                 if url := picture.get("thumbUrl") or picture.get("pictureUrl"):
                     return str(url)
-                raise DesmanLockApiError(
-                    "Alibaba picture response contains no picture URL"
-                )
+                raise DesmanLockApiError("Alibaba picture response contains no picture URL")
             if code in _ALI_AUTH_ERROR_CODES and attempt == 0:
                 self._invalidate_iot_token()
                 continue
-            raise DesmanLockApiError(
-                f"Alibaba picture query failed: {payload.get('message') or code}"
-            )
+            raise DesmanLockApiError(f"Alibaba picture query failed: {payload.get('message') or code}")
         raise DesmanLockApiError("Alibaba picture query failed")
 
     def picture(self, iot_id: str, picture_id: str) -> tuple[bytes, str]:
         """Resolve and download a picture from Alibaba OSS."""
         try:
-            response = self._session.get(
-                self.picture_url(iot_id, picture_id), timeout=REQUEST_TIMEOUT
-            )
+            response = self._session.get(self.picture_url(iot_id, picture_id), timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
         except requests.HTTPError as err:
             status = err.response.status_code if err.response is not None else "unknown"
-            raise DesmanLockApiError(
-                f"Unable to download Alibaba picture: HTTP {status}"
-            ) from None
+            raise DesmanLockApiError(f"Unable to download Alibaba picture: HTTP {status}") from None
         except requests.RequestException as err:
-            raise DesmanLockApiError(
-                f"Unable to download Alibaba picture: {type(err).__name__}"
-            ) from None
+            raise DesmanLockApiError(f"Unable to download Alibaba picture: {type(err).__name__}") from None
         content_type = response.headers.get("content-type", "").split(";", 1)[0]
         if not content_type.startswith("image/"):
-            raise DesmanLockApiError(
-                f"Alibaba picture has invalid content type: {content_type or 'unknown'}"
-            )
+            raise DesmanLockApiError(f"Alibaba picture has invalid content type: {content_type or 'unknown'}")
         return response.content, content_type
 
     @staticmethod
-    def _local_thumbnail_keys(
-        picture_id: str, product_key: str, device_name: str
-    ) -> list[str]:
+    def _local_thumbnail_keys(picture_id: str, product_key: str, device_name: str) -> list[str]:
         """Build snapshot object keys directly from the alarm timestamp.
 
         The alarm log's ``picture`` value is a Unix-second timestamp that is
@@ -606,9 +548,7 @@ class DesmanLockApiClient:
         try:
             ts = int(picture_id)
         except (TypeError, ValueError) as err:
-            raise DesmanLockApiError(
-                f"Invalid alarm picture id: {picture_id}"
-            ) from err
+            raise DesmanLockApiError(f"Invalid alarm picture id: {picture_id}") from err
         base = f"/{TENCENT_COS_UIN}/{product_key}/{device_name}"
         return [
             f"{base}/simple/{ts}.jpg",
@@ -671,9 +611,7 @@ class DesmanLockApiClient:
                 response = self._session.get(url, timeout=REQUEST_TIMEOUT)
                 response.raise_for_status()
             except requests.RequestException as err:
-                last_error = DesmanLockApiError(
-                    f"Unable to download Tencent picture: {type(err).__name__}"
-                )
+                last_error = DesmanLockApiError(f"Unable to download Tencent picture: {type(err).__name__}")
                 continue
             content_type = response.headers.get("content-type", "").split(";", 1)[0]
             if not content_type.startswith("image/"):
@@ -743,16 +681,12 @@ class DesmanLockApiClient:
 
     def lock_battery_curve(self, lock_id: str) -> dict[str, Any]:
         """Return the lock battery curve containing small and big batteries."""
-        data = self.get(
-            "/nyuwa/dc/lock/battery/getLockBatteryCurve", {"lockId": lock_id}
-        )
+        data = self.get("/nyuwa/dc/lock/battery/getLockBatteryCurve", {"lockId": lock_id})
         if isinstance(data, list):
             return data[0] if data else {}
         return data or {}
 
-    def lock_protocol_config(
-        self, lock_mac: str, meter_type: str, firmware_version: str
-    ) -> dict[str, Any]:
+    def lock_protocol_config(self, lock_mac: str, meter_type: str, firmware_version: str) -> dict[str, Any]:
         """Return the protocol capabilities used by the app dispatcher."""
         data = self.get(
             "/nyuwa/cc/lock/config/detail",
@@ -798,9 +732,7 @@ class DesmanLockApiClient:
         # DataFlag.flag is a nullable Boolean in the decoded app; fail closed
         # when the server returns a missing or malformed preflight response.
         allowed = isinstance(data, dict) and data.get("flag") is True
-        _LOGGER.debug(
-            "Desman phone unlock preflight: lock_id=%s allowed=%s", lock_id, allowed
-        )
+        _LOGGER.debug("Desman phone unlock preflight: lock_id=%s allowed=%s", lock_id, allowed)
         return allowed
 
     def open_door_secret(self, lock_id: str, lock_mac: str) -> dict[str, Any]:
@@ -830,9 +762,7 @@ class DesmanLockApiClient:
             )
         )
 
-    def id2_command_option(
-        self, lock_mac: str, auth_code: str = "", id2: str = ""
-    ) -> dict[str, Any]:
+    def id2_command_option(self, lock_mac: str, auth_code: str = "", id2: str = "") -> dict[str, Any]:
         """Return the 0x65/0x66 command selected by LockOpenId2."""
         return self._command_data(
             self.get(
@@ -850,13 +780,9 @@ class DesmanLockApiClient:
 
     def id2_lock_id_command(self, lock_mac: str) -> dict[str, Any]:
         """Return command 0x6A which reads the secure element ID2 value."""
-        return self._command_data(
-            self.get("/nyuwa/command/0x6A", {"lockMac": lock_mac})
-        )
+        return self._command_data(self.get("/nyuwa/command/0x6A", {"lockMac": lock_mac}))
 
-    def id2_challenge_command(
-        self, lock_mac: str, id2: str, *, is_fail: bool = False
-    ) -> dict[str, Any]:
+    def id2_challenge_command(self, lock_mac: str, id2: str, *, is_fail: bool = False) -> dict[str, Any]:
         """Return the ID2 activation challenge command."""
         return self._command_data(
             self.get(
@@ -873,21 +799,13 @@ class DesmanLockApiClient:
         )
         if isinstance(data, list):
             data = data[0] if data else {}
-        return (
-            str(data.get("token") or "")
-            if isinstance(data, dict)
-            else str(data or "")
-        )
+        return str(data.get("token") or "") if isinstance(data, dict) else str(data or "")
 
     def id2_token_r1_command(self, lock_mac: str) -> dict[str, Any]:
         """Return command 0x68 containing the token and random R1."""
-        return self._command_data(
-            self.get("/nyuwa/id2/tokenAndR1/get", {"lockMac": lock_mac})
-        )
+        return self._command_data(self.get("/nyuwa/id2/tokenAndR1/get", {"lockMac": lock_mac}))
 
-    def id2_verify_r1_command(
-        self, lock_mac: str, enc_r1: str, random_r2: str
-    ) -> dict[str, Any]:
+    def id2_verify_r1_command(self, lock_mac: str, enc_r1: str, random_r2: str) -> dict[str, Any]:
         """Verify encrypted R1 and return command 0x69 containing encoded R2."""
         return self._command_data(
             self.get(
@@ -991,9 +909,7 @@ class DesmanLockApiClient:
             },
         )
 
-    async def _async_call(
-        self, func: Callable[..., Any], *args: Any, **kwargs: Any
-    ) -> Any:
+    async def _async_call(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Run a blocking API call outside the event loop.
 
         ``hass.async_add_executor_job`` is used when the client is bound to a
@@ -1001,9 +917,7 @@ class DesmanLockApiClient:
         executor; the config flow runs before that and falls back to a thread.
         """
         if self.hass is not None:
-            return await self.hass.async_add_executor_job(
-                partial(func, *args, **kwargs)
-            )
+            return await self.hass.async_add_executor_job(partial(func, *args, **kwargs))
         return await asyncio.to_thread(func, *args, **kwargs)
 
     async def async_login(self) -> str:
@@ -1026,13 +940,9 @@ class DesmanLockApiClient:
         """Async lock battery curve wrapper."""
         return await self._async_call(self.lock_battery_curve, lock_id)
 
-    async def async_lock_protocol_config(
-        self, lock_mac: str, meter_type: str, firmware_version: str
-    ) -> dict[str, Any]:
+    async def async_lock_protocol_config(self, lock_mac: str, meter_type: str, firmware_version: str) -> dict[str, Any]:
         """Return protocol capabilities asynchronously."""
-        return await self._async_call(
-            self.lock_protocol_config, lock_mac, meter_type, firmware_version
-        )
+        return await self._async_call(self.lock_protocol_config, lock_mac, meter_type, firmware_version)
 
     async def async_open_door_records(
         self,
@@ -1051,9 +961,7 @@ class DesmanLockApiClient:
             record_type=record_type,
         )
 
-    async def async_picture(
-        self, iot_id: str, picture_id: str
-    ) -> tuple[bytes, str]:
+    async def async_picture(self, iot_id: str, picture_id: str) -> tuple[bytes, str]:
         """Resolve and download an Alibaba picture asynchronously."""
         return await self._async_call(self.picture, iot_id, picture_id)
 
@@ -1081,9 +989,7 @@ class DesmanLockApiClient:
         """Run the phone unlock preflight asynchronously."""
         return await self._async_call(self.phone_open_control_state, lock_id)
 
-    async def async_open_door_secret(
-        self, lock_id: str, lock_mac: str
-    ) -> dict[str, Any]:
+    async def async_open_door_secret(self, lock_id: str, lock_mac: str) -> dict[str, Any]:
         """Return the BLE challenge command asynchronously."""
         return await self._async_call(self.open_door_secret, lock_id, lock_mac)
 
@@ -1091,18 +997,12 @@ class DesmanLockApiClient:
         """Return the encrypted BLE unlock command asynchronously."""
         return await self._async_call(self.open_door_command, **kwargs)
 
-    async def async_id2_enable_command(
-        self, lock_mac: str, enabled: bool
-    ) -> dict[str, Any]:
+    async def async_id2_enable_command(self, lock_mac: str, enabled: bool) -> dict[str, Any]:
         return await self._async_call(self.id2_enable_command, lock_mac, enabled)
 
-    async def async_id2_command_option(
-        self, lock_mac: str, auth_code: str = "", id2: str = ""
-    ) -> dict[str, Any]:
+    async def async_id2_command_option(self, lock_mac: str, auth_code: str = "", id2: str = "") -> dict[str, Any]:
         """Return the LockOpenId2 command option asynchronously."""
-        return await self._async_call(
-            self.id2_command_option, lock_mac, auth_code, id2
-        )
+        return await self._async_call(self.id2_command_option, lock_mac, auth_code, id2)
 
     async def async_id2_token_needs_update(self, lock_mac: str) -> bool:
         return await self._async_call(self.id2_token_needs_update, lock_mac)
@@ -1110,33 +1010,19 @@ class DesmanLockApiClient:
     async def async_id2_lock_id_command(self, lock_mac: str) -> dict[str, Any]:
         return await self._async_call(self.id2_lock_id_command, lock_mac)
 
-    async def async_id2_challenge_command(
-        self, lock_mac: str, id2: str, *, is_fail: bool = False
-    ) -> dict[str, Any]:
-        return await self._async_call(
-            self.id2_challenge_command, lock_mac, id2, is_fail=is_fail
-        )
+    async def async_id2_challenge_command(self, lock_mac: str, id2: str, *, is_fail: bool = False) -> dict[str, Any]:
+        return await self._async_call(self.id2_challenge_command, lock_mac, id2, is_fail=is_fail)
 
-    async def async_id2_upload_auth_code(
-        self, lock_mac: str, id2: str, auth_code: str
-    ) -> str:
-        return await self._async_call(
-            self.id2_upload_auth_code, lock_mac, id2, auth_code
-        )
+    async def async_id2_upload_auth_code(self, lock_mac: str, id2: str, auth_code: str) -> str:
+        return await self._async_call(self.id2_upload_auth_code, lock_mac, id2, auth_code)
 
     async def async_id2_token_r1_command(self, lock_mac: str) -> dict[str, Any]:
         return await self._async_call(self.id2_token_r1_command, lock_mac)
 
-    async def async_id2_verify_r1_command(
-        self, lock_mac: str, enc_r1: str, random_r2: str
-    ) -> dict[str, Any]:
-        return await self._async_call(
-            self.id2_verify_r1_command, lock_mac, enc_r1, random_r2
-        )
+    async def async_id2_verify_r1_command(self, lock_mac: str, enc_r1: str, random_r2: str) -> dict[str, Any]:
+        return await self._async_call(self.id2_verify_r1_command, lock_mac, enc_r1, random_r2)
 
-    async def async_id2_decrypt_lock_data(
-        self, lock_mac: str, packet: bytes
-    ) -> bytes:
+    async def async_id2_decrypt_lock_data(self, lock_mac: str, packet: bytes) -> bytes:
         return await self._async_call(self.id2_decrypt_lock_data, lock_mac, packet)
 
     async def async_digit_passwords(self, lock_id: str) -> list[dict[str, Any]]:

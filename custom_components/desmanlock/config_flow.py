@@ -41,19 +41,13 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
         self._locks: list[dict[str, Any]] = []
         self._reauth_entry: ConfigEntry | None = None
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle account input."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            user_input[CONF_SCAN_INTERVAL] = int(
-                user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-            )
+            user_input[CONF_SCAN_INTERVAL] = int(user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
             user_input[CONF_UNLOCK_HOLD_SECONDS] = int(
-                user_input.get(
-                    CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS
-                )
+                user_input.get(CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS)
             )
             api = DesmanLockApiClient(
                 phone=user_input[CONF_PHONE],
@@ -63,11 +57,7 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await api.async_login()
                 self._locks = await api.async_lock_list()
-                self._locks = [
-                    lock
-                    for lock in self._locks
-                    if lock.get("lockId") not in (None, "")
-                ]
+                self._locks = [lock for lock in self._locks if lock.get("lockId") not in (None, "")]
             except DesmanLockAuthError:
                 errors["base"] = "invalid_auth"
             except DesmanLockResponseError:
@@ -100,9 +90,7 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_lock(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_lock(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Select lock when account has multiple locks."""
         errors: dict[str, str] = {}
         locks = {
@@ -124,18 +112,12 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_reauth(
-        self, entry_data: Mapping[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Start the re-authentication flow for an existing entry."""
-        self._reauth_entry = self.hass.config_entries.async_get_entry(
-            self.context["entry_id"]
-        )
+        self._reauth_entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
         return await self.async_step_reauth_confirm()
 
-    async def async_step_reauth_confirm(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for a new password and verify it against the cloud."""
         entry = self._reauth_entry
         if entry is None:
@@ -164,12 +146,8 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema(
-                {vol.Required(CONF_PASSWORD): _password_selector()}
-            ),
-            description_placeholders={
-                "phone": str(entry.data.get(CONF_PHONE, ""))
-            },
+            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): _password_selector()}),
+            description_placeholders={"phone": str(entry.data.get(CONF_PHONE, ""))},
             errors=errors,
         )
 
@@ -201,31 +179,23 @@ class DesmanLockOptionsFlow(OptionsFlowWithReload):
     password out of the options form payload.
     """
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage integration options."""
         errors: dict[str, str] = {}
         current_config = {**self.config_entry.data, **self.config_entry.options}
 
         if user_input is not None:
             new_password = str(user_input.pop(CONF_PASSWORD, "") or "").strip()
-            user_input[CONF_SCAN_INTERVAL] = int(
-                user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-            )
+            user_input[CONF_SCAN_INTERVAL] = int(user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
             user_input[CONF_UNLOCK_HOLD_SECONDS] = int(
-                user_input.get(
-                    CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS
-                )
+                user_input.get(CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS)
             )
 
             if new_password and new_password != current_config.get(CONF_PASSWORD):
                 api = DesmanLockApiClient(
                     phone=current_config[CONF_PHONE],
                     password=new_password,
-                    region_id=current_config.get(
-                        CONF_REGION_ID, DEFAULT_REGION_ID
-                    ),
+                    region_id=current_config.get(CONF_REGION_ID, DEFAULT_REGION_ID),
                 )
                 try:
                     await api.async_login()
@@ -256,9 +226,7 @@ class DesmanLockOptionsFlow(OptionsFlowWithReload):
 
 def _password_selector() -> selector.TextSelector:
     """Return a password selector."""
-    return selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-    )
+    return selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
 
 
 def _scan_interval_validator() -> vol.All:
@@ -275,9 +243,7 @@ def _user_schema(user_input: dict[str, Any] | None = None) -> vol.Schema:
     """Return user step schema."""
     defaults = user_input or {}
     phone_key = (
-        vol.Required(CONF_PHONE, default=defaults[CONF_PHONE])
-        if CONF_PHONE in defaults
-        else vol.Required(CONF_PHONE)
+        vol.Required(CONF_PHONE, default=defaults[CONF_PHONE]) if CONF_PHONE in defaults else vol.Required(CONF_PHONE)
     )
     return vol.Schema(
         {
@@ -293,9 +259,7 @@ def _user_schema(user_input: dict[str, Any] | None = None) -> vol.Schema:
             ): _scan_interval_validator(),
             vol.Optional(
                 CONF_UNLOCK_HOLD_SECONDS,
-                default=defaults.get(
-                    CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS
-                ),
+                default=defaults.get(CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS),
             ): _unlock_hold_validator(),
         }
     )
@@ -316,9 +280,7 @@ def _options_schema(config: dict[str, Any]) -> vol.Schema:
             ): _scan_interval_validator(),
             vol.Optional(
                 CONF_UNLOCK_HOLD_SECONDS,
-                default=config.get(
-                    CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS
-                ),
+                default=config.get(CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS),
             ): _unlock_hold_validator(),
         }
     )

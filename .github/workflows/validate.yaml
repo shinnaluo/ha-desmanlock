@@ -1,0 +1,92 @@
+name: Validate
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint and static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tooling
+        run: python -m pip install --upgrade ruff
+
+      - name: Ruff
+        run: ruff check custom_components
+
+      - name: Byte-compile every module
+        run: python -m compileall -q custom_components
+
+      - name: Repository checks
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path(".")
+          component = root / "custom_components" / "desmanlock"
+          errors = []
+
+          def load(path):
+              try:
+                  return json.loads(path.read_text(encoding="utf-8"))
+              except Exception as err:  # noqa: BLE001 - report and fail below
+                  errors.append(f"{path}: invalid JSON ({err})")
+                  return {}
+
+          manifest = load(component / "manifest.json")
+          strings = load(component / "strings.json")
+          translated = load(component / "translations" / "zh-Hans.json")
+          hacs = load(root / "hacs.json")
+
+          # The integration version must be a plain semver string: HACS sorts
+          # releases by it and silently skips updates it cannot parse.
+          version = manifest.get("version", "")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              errors.append(f"manifest.json: version {version!r} is not semver")
+
+          for key in ("domain", "name", "codeowners", "config_flow", "documentation",
+                      "issue_tracker", "iot_class", "version"):
+              if key not in manifest:
+                  errors.append(f"manifest.json: missing {key}")
+
+          def flat(node, prefix=""):
+              out = set()
+              if isinstance(node, dict):
+                  for key, value in node.items():
+                      out |= flat(value, f"{prefix}/{key}")
+              return out
+
+          only_source = flat(strings) - flat(translated)
+          only_translated = flat(translated) - flat(strings)
+          if only_source:
+              errors.append(f"zh-Hans.json: missing keys {sorted(only_source)}")
+          if only_translated:
+              errors.append(f"strings.json: missing keys {sorted(only_translated)}")
+
+          for name in ("config", "options", "entity", "services"):
+              if name not in strings:
+                  errors.append(f"strings.json: missing section {name}")
+
+          if hacs.get("name") != manifest.get("name"):
+              errors.append("hacs.json: name does not match manifest.json")
+
+          for error in errors:
+              print(f"::error::{error}")
+          sys.exit(1 if errors else 0)
+          PY

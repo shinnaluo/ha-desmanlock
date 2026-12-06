@@ -70,10 +70,7 @@ async def async_setup_entry(
                 entity_id,
                 new_unique_id=new_unique_id,
             )
-    async_add_entities(
-        DesmanLockSnapshotImage(hass, coordinator, description)
-        for description in IMAGES
-    )
+    async_add_entities(DesmanLockSnapshotImage(hass, coordinator, description) for description in IMAGES)
 
 
 class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
@@ -129,10 +126,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
         for source in sources:
             product_key = source.get("productKey") or product_key
             device_name = (
-                source.get("deviceNameForIotKey")
-                or source.get("iotIdStr")
-                or source.get("iotId")
-                or device_name
+                source.get("deviceNameForIotKey") or source.get("iotIdStr") or source.get("iotId") or device_name
             )
             if product_key and device_name:
                 return str(product_key), str(device_name)
@@ -146,11 +140,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
     @property
     def available(self) -> bool:
         """Return whether the snapshot can be resolved."""
-        return (
-            super().available
-            and bool(self.record_data.get("pic"))
-            and self.iot_id is not None
-        )
+        return super().available and bool(self.record_data.get("pic")) and self.iot_id is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -187,13 +177,11 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
             if ids:
                 product_key, device_name = ids
                 try:
-                    image_bytes, content_type = (
-                        await self.coordinator.api.async_picture_tencent(
-                            str(picture_id),
-                            product_key,
-                            device_name,
-                            self.lock_id,
-                        )
+                    image_bytes, content_type = await self.coordinator.api.async_picture_tencent(
+                        str(picture_id),
+                        product_key,
+                        device_name,
+                        self.lock_id,
                     )
                     if signature == self._image_signature:
                         self._image_bytes = image_bytes
@@ -205,11 +193,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
             # Legacy path: Alibaba LinkVisual (kept for older devices/regions).
             if iot_id:
                 try:
-                    image_bytes, content_type = (
-                        await self.coordinator.api.async_picture(
-                            iot_id, str(picture_id)
-                        )
-                    )
+                    image_bytes, content_type = await self.coordinator.api.async_picture(iot_id, str(picture_id))
                 except DesmanLockApiError as err:
                     last_error = err
                 else:
@@ -249,9 +233,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
         self._image_signature = signature
         self._image_bytes = None
         self._cached_image = None
-        self._attr_image_last_updated = self._snapshot_last_updated(
-            record.get("datetime")
-        )
+        self._attr_image_last_updated = self._snapshot_last_updated(record.get("datetime"))
         self.async_update_token()
 
     @staticmethod

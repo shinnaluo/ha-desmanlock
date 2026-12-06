@@ -41,7 +41,8 @@
 | 移除实验性 camera 平台（v0.5.0） | `camera.py` 从未注册进 `PLATFORMS`，且依赖 HA 私有常量 `DATA_CAMERA_PREFS`，已删除（需要时可用 `git show v0.4.0:custom_components/desmanlock/camera.py` 取回）；同时清掉只服务它的 LinkVisual 直播与物模型代码约 250 行。 |
 | 时间属性统一（v0.5.0） | `last_unlock_at`、`state_expires_at` 统一为带时区的本地 ISO 时间，修掉「云端日志路径是本地无时区、本地开锁路径是 UTC」的混用；`image` 的「最后更新」改为抓拍实际拍摄时间。 |
 | 工程化（v0.5.0） | 新增 `pyproject.toml`（ruff）与 `Validate` 工作流：ruff、字节码编译、manifest/翻译键一致性检查，版本号非 semver 或中英翻译键不对称会直接失败。 |
-| 版本号 | `0.5.0`。 |
+| 服务文案补齐（v0.5.1） | `cleanup_snapshots` 与 `update_digit_password` 的 `lock_id` 补进 `strings.json` / `zh-Hans.json`，服务名与字段说明统一由翻译文件提供（`services.yaml` 只保留 selector），中文界面下服务面板不再出现英文条目。 |
+| 版本号 | `0.5.1`。 |
 
 **升级后需要改自动化**：原来调用 `lock.unlock` 的地方改为 `button.press`；原来读取 `lock.xxx` 状态的地方改为读取二元传感器。
 
@@ -71,7 +72,7 @@ state: "on"
 > [!IMPORTANT]
 > 如果之前在 HACS 里添加的是上游 `chliny/ha-desmanlock`，请先到 **HACS → 右上角菜单 → 自定义存储库** 删除该条目，再重新添加 `https://github.com/shinnaluo/ha-desmanlock`（类别选「集成」）。否则 HACS 会继续去上游检查更新，把旧的 `lock` 实体装回来。
 
-本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.5.0` 已发布。
+本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.5.1` 已发布。
 
 > [!NOTE]
 > GitHub 对 Fork 仓库默认可能禁用 Actions。若打标签后没有自动生成 Release，到 **Actions** 页面启用一次即可；HACS 的更新检测本身不依赖该工作流。
@@ -149,7 +150,7 @@ state: "on"
 - 提示**「云端拒绝了本次请求」**（v0.5.0 起）：云端收到了请求但拒绝执行，通常是限流、风控或服务端异常，**不是密码问题**。日志里会打出 `code` 与原文，隔几分钟重试；连续出现请附日志提 issue。
 - 提示**「需要重新认证」**（v0.5.0 起）：到集成卡片点「重新认证」，只填密码即可；表单验证通过后会写回配置条目并自动重载，无需删除集成。
 - 提示**「无法连接德施曼云端」**：这才是真正的网络问题。检查 HA 容器能否解析并访问 `nyuwa.dsmxp.com`（Docker 版可用 `docker exec <容器名> curl -I https://nyuwa.dsmxp.com/` 测试）、DNS、代理和防火墙。
-- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.5.0`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」。
+- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.5.1`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」。
 - 实体暂时不可用时，检查 Home Assistant 是否可以访问 `nyuwa.dsmxp.com`。
 - 如需提交问题，请附上 Home Assistant 版本、集成版本、门锁型号和已脱敏的相关日志。请勿公开账号、密码、动态密码、数字密码、Token 或门锁 ID。
 

@@ -24,9 +24,7 @@ _SNAPSHOT_RE = re.compile(r"^desman_(\d{8}_\d{6})\.jpg$")
 _NAME_FORMAT = "%Y%m%d_%H%M%S"
 
 
-def purge_expired_snapshots(
-    hass: HomeAssistant, retention_days: int
-) -> tuple[int, int]:
+def purge_expired_snapshots(hass: HomeAssistant, retention_days: int) -> tuple[int, int]:
     """Delete alarm snapshots older than ``retention_days``.
 
     Returns ``(deleted, kept)`` counts. Runs synchronously -- call through
@@ -78,10 +76,6 @@ def purge_expired_snapshots(
     return deleted, kept
 
 
-async def async_purge_expired_snapshots(
-    hass: HomeAssistant, retention_days: int
-) -> tuple[int, int]:
+async def async_purge_expired_snapshots(hass: HomeAssistant, retention_days: int) -> tuple[int, int]:
     """Async wrapper: run the blocking directory scan in the executor."""
-    return await hass.async_add_executor_job(
-        purge_expired_snapshots, hass, retention_days
-    )
+    return await hass.async_add_executor_job(purge_expired_snapshots, hass, retention_days)

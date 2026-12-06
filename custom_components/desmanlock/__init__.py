@@ -92,13 +92,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -
     cleanup_key = f"{DOMAIN}_snapshot_cleanup_unsub"
 
     async def _scheduled_cleanup(_now: Any) -> None:
-        deleted, _kept = await async_purge_expired_snapshots(
-            hass, DEFAULT_SNAPSHOT_RETENTION_DAYS
-        )
+        deleted, _kept = await async_purge_expired_snapshots(hass, DEFAULT_SNAPSHOT_RETENTION_DAYS)
         if deleted:
-            _LOGGER.info(
-                "Removed %d expired alarm snapshot(s)", deleted
-            )
+            _LOGGER.info("Removed %d expired alarm snapshot(s)", deleted)
 
     if cleanup_key not in hass.data:
         await _scheduled_cleanup(None)
@@ -111,9 +107,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -
     return True
 
 
-async def async_migrate_entry(
-    hass: HomeAssistant, entry: DesmanLockConfigEntry
-) -> bool:
+async def async_migrate_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -> bool:
     """Migrate entity IDs and drop the obsolete lock entity."""
     version = entry.version
     if version > 3:
@@ -122,18 +116,11 @@ async def async_migrate_entry(
     if version == 1:
         registry = er.async_get(hass)
         unique_id_prefix = f"{DOMAIN}_{entry.data[CONF_LOCK_ID]}_"
-        for registry_entry in er.async_entries_for_config_entry(
-            registry, entry.entry_id
-        ):
-            if (
-                registry_entry.platform != DOMAIN
-                or not registry_entry.unique_id.startswith(unique_id_prefix)
-            ):
+        for registry_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if registry_entry.platform != DOMAIN or not registry_entry.unique_id.startswith(unique_id_prefix):
                 continue
 
-            new_entity_id = (
-                f"{registry_entry.domain}.{slugify(registry_entry.unique_id)}"
-            )
+            new_entity_id = f"{registry_entry.domain}.{slugify(registry_entry.unique_id)}"
             if registry_entry.entity_id == new_entity_id:
                 continue
             if existing_entry := registry.async_get(new_entity_id):
@@ -144,9 +131,7 @@ async def async_migrate_entry(
                     existing_entry.unique_id,
                 )
                 return False
-            registry.async_update_entity(
-                registry_entry.entity_id, new_entity_id=new_entity_id
-            )
+            registry.async_update_entity(registry_entry.entity_id, new_entity_id=new_entity_id)
 
         version = 2
         hass.config_entries.async_update_entry(entry, version=version)
@@ -157,9 +142,7 @@ async def async_migrate_entry(
         # as an unavailable entity in Home Assistant.
         registry = er.async_get(hass)
         obsolete_unique_id = f"{DOMAIN}_{entry.data[CONF_LOCK_ID]}_lock"
-        for registry_entry in er.async_entries_for_config_entry(
-            registry, entry.entry_id
-        ):
+        for registry_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 registry_entry.platform == DOMAIN
                 and registry_entry.domain == "lock"
@@ -288,9 +271,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
     )
 
     async def cleanup_snapshots(call: ServiceCall) -> dict[str, Any]:
-        retention = int(
-            call.data.get("retention_days", DEFAULT_SNAPSHOT_RETENTION_DAYS)
-        )
+        retention = int(call.data.get("retention_days", DEFAULT_SNAPSHOT_RETENTION_DAYS))
         deleted, kept = await async_purge_expired_snapshots(hass, retention)
         return {"deleted": deleted, "kept": kept, "retention_days": retention}
 
@@ -301,9 +282,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         cleanup_snapshots,
         schema=vol.Schema(
             {
-                vol.Optional(
-                    "retention_days", default=DEFAULT_SNAPSHOT_RETENTION_DAYS
-                ): cv.positive_int,
+                vol.Optional("retention_days", default=DEFAULT_SNAPSHOT_RETENTION_DAYS): cv.positive_int,
             }
         ),
         supports_response=SupportsResponse.ONLY,
@@ -314,17 +293,10 @@ def _coordinator_from_call(hass: HomeAssistant, call: ServiceCall) -> DesmanLock
     """Return the first coordinator, or one matching requested lock id."""
     entries = hass.config_entries.async_entries(DOMAIN)
     requested_lock_id = call.data.get(CONF_LOCK_ID)
-    loaded_entries = [
-        entry for entry in entries if entry.state is ConfigEntryState.LOADED
-    ]
+    loaded_entries = [entry for entry in entries if entry.state is ConfigEntryState.LOADED]
     if not requested_lock_id and len(loaded_entries) > 1:
-        available = ", ".join(
-            str(entry.runtime_data.lock_id) for entry in loaded_entries
-        )
-        raise HomeAssistantError(
-            "lock_id is required when multiple locks are configured "
-            f"(available: {available})"
-        )
+        available = ", ".join(str(entry.runtime_data.lock_id) for entry in loaded_entries)
+        raise HomeAssistantError(f"lock_id is required when multiple locks are configured (available: {available})")
     for entry in entries:
         if entry.state is not ConfigEntryState.LOADED:
             continue

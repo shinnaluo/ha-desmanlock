@@ -90,9 +90,7 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.cancel_unlock_hold()
         if self.unlock_hold_seconds <= 0 or self.last_unlock_at is None:
             return
-        self._unlock_hold_cancel = async_call_later(
-            self.hass, self.unlock_hold_seconds, self._handle_hold_expired
-        )
+        self._unlock_hold_cancel = async_call_later(self.hass, self.unlock_hold_seconds, self._handle_hold_expired)
 
     @callback
     def _handle_hold_expired(self, _now: datetime) -> None:
@@ -120,17 +118,12 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         record = latest_open_time_record(records)
         if not record:
             return
-        if (
-            record.get("logType") == AUTO_LOCK_TEXT
-            or record.get("content") == AUTO_LOCK_TEXT
-        ):
+        if record.get("logType") == AUTO_LOCK_TEXT or record.get("content") == AUTO_LOCK_TEXT:
             return
         logged_at = parse_log_datetime(record.get("datetime"))
         if logged_at is None:
             return
-        elapsed = (
-            dt_util.now().replace(tzinfo=None) - logged_at
-        ).total_seconds()
+        elapsed = (dt_util.now().replace(tzinfo=None) - logged_at).total_seconds()
         # A log timestamp far in the future means the HA timezone does not
         # match the lock's; time-based inference is disabled in that case.
         if elapsed < -300:
@@ -138,9 +131,7 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         remaining = self.unlock_hold_seconds - elapsed
         if remaining <= 0:
             return
-        self._log_hold_cancel = async_call_later(
-            self.hass, remaining, self._handle_log_hold_expired
-        )
+        self._log_hold_cancel = async_call_later(self.hass, remaining, self._handle_log_hold_expired)
 
     @callback
     def _handle_log_hold_expired(self, _now: datetime) -> None:
@@ -191,14 +182,12 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             last_open = _last_open_record(open_records) or previous_data.get("last_open") or {}
             last_alarm = _last_alarm_record(alarm_records) or previous_data.get("last_alarm") or {}
-            last_action = (
-                _last_action_record(action_records)
-                or previous_data.get("last_action")
+            last_action = _last_action_record(action_records) or previous_data.get("last_action") or {}
+            last_alarm_snapshot = (
+                _last_record_with_picture(alarm_records, LOG_TYPE_ALARM)
+                or previous_data.get("last_alarm_snapshot")
                 or {}
             )
-            last_alarm_snapshot = _last_record_with_picture(
-                alarm_records, LOG_TYPE_ALARM
-            ) or previous_data.get("last_alarm_snapshot") or {}
             self.bluetooth.update_data(selected_lock, detail, detail_config)
             result = {
                 "locks": locks,
@@ -240,9 +229,7 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         results = await asyncio.gather(
             self.api.async_lock_detail_and_config(lock_id),
             self.api.async_lock_battery_curve(lock_id),
-            self.api.async_open_door_records(
-                lock_id, record_type=LOG_TYPE_OPEN_DOOR
-            ),
+            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_OPEN_DOOR),
             self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ALARM),
             self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ACTION),
             return_exceptions=True,
@@ -332,9 +319,7 @@ def _last_record(records: list[dict[str, Any]], log_type_int: int) -> dict[str, 
     return {}
 
 
-def _last_record_with_picture(
-    records: list[dict[str, Any]], log_type_int: int
-) -> dict[str, Any]:
+def _last_record_with_picture(records: list[dict[str, Any]], log_type_int: int) -> dict[str, Any]:
     """Return the newest matching record that contains a picture ID."""
     for day in records:
         day = day or {}

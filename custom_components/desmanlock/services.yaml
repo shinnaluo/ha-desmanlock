@@ -43,6 +43,10 @@ add_digit_password:
 
 update_digit_password:
   fields:
+    lock_id:
+      selector:
+        text:
+      required: false
     id:
       selector:
         text:
@@ -70,12 +74,8 @@ update_digit_password:
       required: true
 
 cleanup_snapshots:
-  name: Clean up alarm snapshots
-  description: Delete alarm snapshots older than the retention window (default 30 days).
   fields:
     retention_days:
-      name: Retention days
-      description: Delete snapshots older than this many days.
       selector:
         number:
           min: 1

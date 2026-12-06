@@ -59,7 +59,8 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
             "catBatteryPercentage",
         ),
         exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), coordinator.data.get("detail", {}),
+            _detail_and_config(coordinator),
+            coordinator.data.get("detail", {}),
             keys=("catBatteryPercentage", "cateyeBattery"),
         ),
     ),
@@ -70,7 +71,8 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
             _detail_and_config(coordinator), coordinator.data.get("detail", {}), "batteryStatus"
         ),
         exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), coordinator.data.get("detail", {}),
+            _detail_and_config(coordinator),
+            coordinator.data.get("detail", {}),
             keys=("batteryStatus",),
         ),
     ),
@@ -119,7 +121,8 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
             _detail_and_config(coordinator), coordinator.data.get("detail", {}), "networkSignal"
         ),
         exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), coordinator.data.get("detail", {}),
+            _detail_and_config(coordinator),
+            coordinator.data.get("detail", {}),
             keys=("networkSignal",),
         ),
     ),
@@ -128,81 +131,63 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
         translation_key="wifi_ssid",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("lockWifiSsid"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("lockWifiSsid",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("lockWifiSsid",)),
     ),
     DesmanSensorEntityDescription(
         key="wifi_state",
         translation_key="wifi_state",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("lockWifiState"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("lockWifiState",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("lockWifiState",)),
     ),
     DesmanSensorEntityDescription(
         key="network_mode",
         translation_key="network_mode",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("networkMode"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("networkMode",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("networkMode",)),
     ),
     DesmanSensorEntityDescription(
         key="software_version",
         translation_key="software_version",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("softwareVersion"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("softwareVersion",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("softwareVersion",)),
     ),
     DesmanSensorEntityDescription(
         key="fingerprint_used_count",
         translation_key="fingerprint_used_count",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("fingerUsedNum"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("fingerUsedNum",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("fingerUsedNum",)),
     ),
     DesmanSensorEntityDescription(
         key="fingerprint_available_count",
         translation_key="fingerprint_available_count",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("fingerUnusedNum"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("fingerUnusedNum",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("fingerUnusedNum",)),
     ),
     DesmanSensorEntityDescription(
         key="face_used_count",
         translation_key="face_used_count",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("faceUsedNum"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("faceUsedNum",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("faceUsedNum",)),
     ),
     DesmanSensorEntityDescription(
         key="face_available_count",
         translation_key="face_available_count",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("faceUnusedNum"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("faceUnusedNum",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("faceUnusedNum",)),
     ),
     DesmanSensorEntityDescription(
         key="doorbell_volume",
         translation_key="doorbell_volume",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda coordinator: _detail_and_config(coordinator).get("doorBellVolume"),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator), keys=("doorBellVolume",)
-        ),
+        exists_fn=lambda coordinator: _has_any_value(_detail_and_config(coordinator), keys=("doorBellVolume",)),
     ),
 )
 
@@ -227,9 +212,7 @@ async def async_setup_entry(
         if not descriptions:
             return
         added_keys.update(description.key for description in descriptions)
-        async_add_entities(
-            DesmanLockSensor(coordinator, description) for description in descriptions
-        )
+        async_add_entities(DesmanLockSensor(coordinator, description) for description in descriptions)
 
     add_available_sensors()
     entry.async_on_unload(coordinator.async_add_listener(add_available_sensors))
@@ -283,9 +266,7 @@ def _detail_and_config(coordinator: DesmanLockDataUpdateCoordinator) -> dict[str
     return data.get("lockDetailInfo") or data.get("lockDetail") or data
 
 
-def _battery_curve_percentage(
-    coordinator: DesmanLockDataUpdateCoordinator, battery_type: str
-) -> Any:
+def _battery_curve_percentage(coordinator: DesmanLockDataUpdateCoordinator, battery_type: str) -> Any:
     """Return the latest percentage from the app's battery curve response."""
     curve = coordinator.data.get("battery_curve") or {}
     list_key = f"{battery_type}BatteryPercentList"
@@ -293,9 +274,7 @@ def _battery_curve_percentage(
     if not isinstance(records, list):
         return None
     valid_records = [
-        record
-        for record in records
-        if isinstance(record, dict) and record.get("percent") not in (None, "")
+        record for record in records if isinstance(record, dict) and record.get("percent") not in (None, "")
     ]
     if not valid_records:
         return None
@@ -303,9 +282,7 @@ def _battery_curve_percentage(
     return latest.get("percent")
 
 
-def _battery_curve_has_data(
-    coordinator: DesmanLockDataUpdateCoordinator, battery_type: str
-) -> bool:
+def _battery_curve_has_data(coordinator: DesmanLockDataUpdateCoordinator, battery_type: str) -> bool:
     """Return whether this battery curve was reported by the lock."""
     curve = coordinator.data.get("battery_curve") or {}
     return isinstance(curve.get(f"{battery_type}BatteryPercentList"), list)
@@ -314,9 +291,7 @@ def _battery_curve_has_data(
 def _has_any_value(*sources: Any, keys: tuple[str, ...]) -> bool:
     """Return whether any source contains a non-empty capability field."""
     return any(
-        isinstance(source, dict)
-        and any(source.get(key) not in (None, "") for key in keys)
-        for source in sources
+        isinstance(source, dict) and any(source.get(key) not in (None, "") for key in keys) for source in sources
     )
 
 

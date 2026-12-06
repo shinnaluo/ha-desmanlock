@@ -183,11 +183,19 @@
       "name": "Update numeric password",
       "description": "Update an existing numeric password.",
       "fields": {
+        "lock_id": {"name": "Lock ID", "description": "Optional; defaults to the configured lock."},
         "id": {"name": "Password ID", "description": "The ID of the password to update."},
         "remarks": {"name": "Remarks", "description": "A note for the password."},
         "real_time_switch": {"name": "Real-time switch", "description": "Whether changes take effect immediately. Use 0 or 1."},
         "range_time": {"name": "Validity period", "description": "The period during which the password is valid."},
         "state": {"name": "State", "description": "The password state."}
+      }
+    },
+    "cleanup_snapshots": {
+      "name": "Clean up alarm snapshots",
+      "description": "Delete alarm snapshots older than the retention window.",
+      "fields": {
+        "retention_days": {"name": "Retention days", "description": "Delete snapshots older than this many days."}
       }
     }
   }

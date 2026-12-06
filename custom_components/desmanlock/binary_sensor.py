@@ -75,9 +75,7 @@ class DesmanLockStateBinarySensor(DesmanLockEntity, BinarySensorEntity):
         elif hold > 0 and source == "unlock_in_progress":
             local_unlock = self.coordinator.last_unlock_at
             if local_unlock is not None:
-                expires_at = dt_util.as_local(
-                    local_unlock + timedelta(seconds=hold)
-                ).isoformat()
+                expires_at = dt_util.as_local(local_unlock + timedelta(seconds=hold)).isoformat()
 
         return {
             "lock_state": state,
@@ -105,6 +103,4 @@ def _as_local_iso(value: datetime) -> str:
     which is expected to match the HA configuration; attaching that timezone
     keeps every timestamp attribute in the same representation.
     """
-    return dt_util.as_local(
-        value.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
-    ).isoformat()
+    return dt_util.as_local(value.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)).isoformat()

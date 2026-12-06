@@ -183,11 +183,19 @@
       "name": "更新数字密码",
       "description": "更新已有数字密码。",
       "fields": {
+        "lock_id": {"name": "门锁 ID", "description": "可选；默认使用已配置的门锁。"},
         "id": {"name": "密码 ID", "description": "需要更新的密码 ID。"},
         "remarks": {"name": "备注", "description": "密码备注。"},
         "real_time_switch": {"name": "实时开关", "description": "实时生效开关，取值为 0 或 1。"},
         "range_time": {"name": "有效时间范围", "description": "密码的有效时间范围。"},
         "state": {"name": "状态", "description": "密码状态。"}
+      }
+    },
+    "cleanup_snapshots": {
+      "name": "清理安防抓拍",
+      "description": "删除超过保留期的安防抓拍图。",
+      "fields": {
+        "retention_days": {"name": "保留天数", "description": "删除早于该天数的抓拍图。"}
       }
     }
   }
