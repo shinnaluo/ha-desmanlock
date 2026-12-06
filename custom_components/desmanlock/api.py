@@ -6,18 +6,21 @@ import asyncio
 import base64
 from dataclasses import dataclass, field
 from email.utils import formatdate
+from functools import partial
 import hashlib
 import hmac
+import io
 import json
 import logging
-from threading import Lock
+from threading import Lock, local
 import time
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
-import io
 
 import requests
 from PIL import Image as PILImage
+
+from homeassistant.core import HomeAssistant
 
 from .const import (
     APP_VERSION,
@@ -34,6 +37,14 @@ from .exceptions import (
 )
 
 REQUEST_TIMEOUT = 25
+
+# The login endpoint reports business errors through ``status`` and rejects
+# unknown phones, wrong passwords and wrong regions with the same message, so
+# only these values may be presented to the user as "wrong credentials".
+# Anything else (rate limit, risk control, server error) is a rejection, not a
+# password problem, and must not send the user hunting for a typo.
+_LOGIN_INVALID_CREDENTIAL_CODES = {"4"}
+_LOGIN_INVALID_CREDENTIAL_HINTS = ("密码错误", "账号不存在", "用户不存在", "密码不能为空")
 
 # The Q2FV cat-eye sensor is mounted sideways, so raw Tencent snapshots are
 # rotated 90 degrees. Rotate clockwise before storing/serving so snapshots and
@@ -79,7 +90,16 @@ class DesmanLockApiClient:
     phone: str
     password: str
     region_id: str = DEFAULT_REGION_ID
+    # Set by async_setup_entry so blocking calls run on Home Assistant's own
+    # executor instead of an untracked per-call thread.
+    hass: HomeAssistant | None = None
     token: str | None = None
+    _session_local: Any = field(
+        default_factory=local, init=False, repr=False, compare=False
+    )
+    _login_lock: Lock = field(
+        default_factory=Lock, init=False, repr=False, compare=False
+    )
     _iot_token: str | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -89,6 +109,21 @@ class DesmanLockApiClient:
     _ali_auth_lock: Lock = field(
         default_factory=Lock, init=False, repr=False, compare=False
     )
+
+    @property
+    def _session(self) -> requests.Session:
+        """Return a per-thread session so connections are reused safely.
+
+        The client is driven from Home Assistant's executor, where calls may
+        run on different threads. A thread-local session keeps keep-alive and
+        the TLS session cache per thread instead of sharing one ``Session``
+        across threads, which ``requests`` does not guarantee.
+        """
+        session = getattr(self._session_local, "session", None)
+        if session is None:
+            session = requests.Session()
+            self._session_local.session = session
+        return session
 
     def _headers(self, *, auth: bool = True) -> dict[str, str]:
         headers = {
@@ -121,7 +156,7 @@ class DesmanLockApiClient:
     ) -> Any:
         url = f"{BASE_URL}{path}"
         try:
-            response = requests.request(
+            response = self._session.request(
                 method,
                 url,
                 headers=self._headers(auth=auth),
@@ -167,23 +202,71 @@ class DesmanLockApiClient:
         # from a network failure, so the config flow showed "无法连接或登录失败".
         message = payload.get("msg") or payload.get("message") or "Desman Lock API error"
         code = str(payload.get("code") or payload.get("status") or "")
-        _LOGGER.warning(
+
+        if login:
+            # Only a genuine credential rejection may be reported as such.
+            # Rate limiting, risk control and server errors also come back as
+            # ``success: false`` and must not tell the user their password is
+            # wrong.
+            self.token = None
+            if code in _LOGIN_INVALID_CREDENTIAL_CODES or any(
+                hint in message for hint in _LOGIN_INVALID_CREDENTIAL_HINTS
+            ):
+                _LOGGER.warning(
+                    "Desman login rejected: code=%s message=%s", code, message
+                )
+                raise DesmanLockAuthError(message)
+            _LOGGER.warning(
+                "Desman login endpoint rejected the request: code=%s message=%s",
+                code,
+                message,
+            )
+            raise DesmanLockResponseError(message, code=code)
+
+        if _is_auth_error(code, message):
+            _LOGGER.warning(
+                "Desman session expired: path=%s code=%s message=%s",
+                path,
+                code,
+                message,
+            )
+            self.token = None
+            raise DesmanLockAuthError(message)
+
+        _LOGGER.debug(
             "Desman API rejected request: path=%s code=%s message=%s",
             path,
             code,
             message,
         )
-        if login or _is_auth_error(code, message):
-            # Any well-formed rejection on the login endpoint means the cloud
-            # did not accept the phone/password/region combination.
-            self.token = None
-            raise DesmanLockAuthError(message)
         raise DesmanLockResponseError(message, code=code)
+
+    def _refresh_token(self, stale_token: str | None) -> None:
+        """Log in once even when several threads hit an expired token at once.
+
+        Unconditional re-logins from every caller can trip the vendor's
+        multi-device limits, so a thread that was waiting while another one
+        refreshed the token simply reuses the fresh one.
+        """
+        with self._login_lock:
+            if self.token and self.token != stale_token:
+                return
+            self._login_locked()
 
     def login(self) -> str:
         """Log in and return an access token."""
-        _LOGGER.debug("Logging in to Desman API for phone ending in %s", self.phone[-4:])
-        password_md5 = hashlib.md5(self.password.encode()).hexdigest()
+        with self._login_lock:
+            return self._login_locked()
+
+    def _login_locked(self) -> str:
+        """Perform the login request while ``_login_lock`` is held."""
+        _LOGGER.debug(
+            "Logging in to Desman API for account %s",
+            hashlib.sha256(self.phone.encode()).hexdigest()[:8],
+        )
+        password_md5 = hashlib.md5(
+            self.password.encode(), usedforsecurity=False
+        ).hexdigest()
         data = self._request(
             "POST",
             "/nyuwa/login/passWord",
@@ -328,7 +411,7 @@ class DesmanLockApiClient:
             )
         }
         try:
-            response = requests.post(
+            response = self._session.post(
                 f"https://{_ALI_OPEN_ACCOUNT_HOST}{path}",
                 headers=self._ali_gateway_headers(
                     _ALI_OPEN_ACCOUNT_HOST,
@@ -380,7 +463,7 @@ class DesmanLockApiClient:
         ).encode()
         query = {"x-ca-request-id": request_id}
         try:
-            response = requests.post(
+            response = self._session.post(
                 f"https://{_ALI_IOT_HOST}{path}",
                 headers=self._ali_gateway_headers(
                     _ALI_IOT_HOST,
@@ -487,7 +570,7 @@ class DesmanLockApiClient:
     def picture(self, iot_id: str, picture_id: str) -> tuple[bytes, str]:
         """Resolve and download a picture from Alibaba OSS."""
         try:
-            response = requests.get(
+            response = self._session.get(
                 self.picture_url(iot_id, picture_id), timeout=REQUEST_TIMEOUT
             )
             response.raise_for_status()
@@ -540,13 +623,11 @@ class DesmanLockApiClient:
         product_key: str,
         device_name: str,
         device_id: str,
-        token: str = "",
     ) -> tuple[bytes, str]:
         """Resolve and download an alarm snapshot via the desman cloud.
 
         Object keys are built locally from the alarm timestamp and signed by
-        the desman backend, so no Tencent AccessToken is required. ``token`` is
-        kept for backwards compatibility and is intentionally ignored.
+        the desman backend, so no Tencent AccessToken is required.
 
         Raises DesmanLockApiError on any failure so the caller can fall back to
         the placeholder image.
@@ -565,7 +646,7 @@ class DesmanLockApiClient:
         }
         headers = self._headers()
         headers["Content-Type"] = "application/json;charset=utf-8"
-        link_resp = requests.post(
+        link_resp = self._session.post(
             f"{BASE_URL}{DSM_TENCENT_THUMBNAIL_PATH}",
             headers=headers,
             data=json.dumps(body),
@@ -587,7 +668,7 @@ class DesmanLockApiClient:
         last_error: DesmanLockApiError | None = None
         for url in urls:
             try:
-                response = requests.get(url, timeout=REQUEST_TIMEOUT)
+                response = self._session.get(url, timeout=REQUEST_TIMEOUT)
                 response.raise_for_status()
             except requests.RequestException as err:
                 last_error = DesmanLockApiError(
@@ -616,258 +697,10 @@ class DesmanLockApiClient:
             return image_bytes, content_type
         raise last_error or DesmanLockApiError("Unable to download Tencent picture")
 
-    def ali_invoke_thing_service(
-        self,
-        iot_id: str,
-        identifier: str,
-        args: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Invoke an Alibaba IoT thing service."""
-        for attempt in range(2):
-            payload = self._ali_iot_request(
-                "/thing/service/invoke",
-                "1.0.2",
-                {
-                    "iotId": iot_id,
-                    "identifier": identifier,
-                    "args": args or {},
-                },
-                iot_token=self._ensure_iot_token(),
-            )
-            code = payload.get("code")
-            if code == 200:
-                return payload
-            if code in _ALI_AUTH_ERROR_CODES and attempt == 0:
-                self._invalidate_iot_token()
-                continue
-            raise DesmanLockApiError(
-                "Alibaba thing service failed: "
-                f"{payload.get('message') or code}"
-            )
-        raise DesmanLockApiError("Alibaba thing service failed")
-
-    def ali_thing_status(self, iot_id: str) -> dict[str, Any]:
-        """Return Alibaba IoT thing online status."""
-        for attempt in range(2):
-            payload = self._ali_iot_request(
-                "/thing/status/get",
-                "1.0.2",
-                {"iotId": iot_id},
-                iot_token=self._ensure_iot_token(),
-            )
-            code = payload.get("code")
-            if code == 200:
-                data = payload.get("data")
-                return data if isinstance(data, dict) else {}
-            if code in _ALI_AUTH_ERROR_CODES and attempt == 0:
-                self._invalidate_iot_token()
-                continue
-            raise DesmanLockApiError(
-                "Alibaba thing status query failed: "
-                f"{payload.get('message') or code}"
-            )
-        raise DesmanLockApiError("Alibaba thing status query failed")
-
-    def ali_thing_properties(self, iot_id: str) -> dict[str, Any]:
-        """Return Alibaba IoT thing properties."""
-        for attempt in range(2):
-            payload = self._ali_iot_request(
-                "/thing/properties/get",
-                "1.0.2",
-                {"iotId": iot_id},
-                iot_token=self._ensure_iot_token(),
-            )
-            code = payload.get("code")
-            if code == 200:
-                data = payload.get("data")
-                return data if isinstance(data, dict) else {}
-            if code in _ALI_AUTH_ERROR_CODES and attempt == 0:
-                self._invalidate_iot_token()
-                continue
-            raise DesmanLockApiError(
-                "Alibaba thing properties query failed: "
-                f"{payload.get('message') or code}"
-            )
-        raise DesmanLockApiError("Alibaba thing properties query failed")
-
-    def ali_camera_status(self, iot_id: str) -> int:
-        """Return App-style Alibaba camera status."""
-        status = self.ali_thing_status(iot_id).get("status")
-        if status == 1:
-            properties = self.ali_thing_properties(iot_id)
-            low_power = properties.get("LowPowerState")
-            low_power_value = (
-                low_power.get("value") if isinstance(low_power, dict) else None
-            )
-            if low_power_value == 1:
-                return 11
-            if low_power_value == 0:
-                return 1
-            return -1
-        if status in (0, 3, 8):
-            return int(status)
-        return -1
-
-    def ali_wake_camera(self, iot_id: str) -> None:
-        """Wake an Alibaba low-power camera using the App-style flow."""
-        status = self.ali_camera_status(iot_id)
-        if status == 1:
-            return
-        if status == 3:
-            raise DesmanLockApiError("Alibaba camera is offline")
-        if status == 8:
-            raise DesmanLockApiError("Alibaba camera is disabled")
-        if status != 11:
-            raise DesmanLockApiError(f"Alibaba camera status is unknown: {status}")
-
-        for wake_round in range(3):
-            for _ in range(10):
-                try:
-                    self.ali_invoke_thing_service(iot_id, "WakeUp")
-                except DesmanLockApiError as err:
-                    _LOGGER.debug("Alibaba camera wake-up request failed: %s", err)
-                time.sleep(0.5)
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                status = self.ali_camera_status(iot_id)
-                if status == 1:
-                    return
-                if status in (3, 8):
-                    break
-                time.sleep(1)
-            _LOGGER.debug("Alibaba camera wake-up round %s did not finish", wake_round + 1)
-
-        raise DesmanLockApiError("Alibaba camera wake-up timed out")
-
-    def ali_live_stream(
-        self,
-        iot_id: str,
-        *,
-        wake_up: bool = True,
-        api_version: str = "2.1.8",
-        stream_type: int = 0,
-        start_push: bool = False,
-    ) -> dict[str, Any]:
-        """Return Alibaba LinkVisual live-stream parameters.
-
-        The LinkVisual SDK requests a relay/P2P session and then completes a
-        private native signalling flow.  The returned relay URL is a candidate
-        media endpoint, but by itself it has not been proven to be directly
-        readable by FFmpeg/Home Assistant.  ``start_push`` is kept for
-        diagnostics only; the Android app does not call these services before
-        the player has already produced video.
-        """
-        def query_relay(*, attempts: int = 1) -> dict[str, Any]:
-            last_message: str | int | None = None
-            auth_retried = False
-            for query_attempt in range(attempts):
-                payload = self._ali_iot_request(
-                    "/vision/customer/stream/query",
-                    api_version,
-                    {
-                        "iotId": iot_id,
-                        "streamType": stream_type,
-                        "relayEncrypted": False,
-                        "relayEncryptType": 0,
-                        "forceIFrame": True,
-                        "enablePrePlay": True,
-                        "needDomainName": True,
-                        "enableWebSocket": True,
-                        "enablePortPredict": True,
-                        "clientType": "Android",
-                        "cacheDuration": 0,
-                    },
-                    iot_token=self._ensure_iot_token(),
-                )
-                code = payload.get("code")
-                last_message = payload.get("message") or code
-                if code == 200:
-                    data = payload.get("data")
-                    if not isinstance(data, dict):
-                        raise DesmanLockApiError(
-                            "Alibaba live stream response contains no data"
-                        )
-                    if not data.get("relayUrl"):
-                        raise DesmanLockApiError(
-                            "Alibaba live stream response contains no relay URL"
-                        )
-                    return data
-                if code in _ALI_AUTH_ERROR_CODES and not auth_retried:
-                    auth_retried = True
-                    self._invalidate_iot_token()
-                    continue
-                if (
-                    query_attempt < attempts - 1
-                    and "offline" in str(last_message).lower()
-                ):
-                    time.sleep(2)
-                    continue
-                raise DesmanLockApiError(
-                    f"Alibaba live stream query failed: {last_message}"
-                )
-            raise DesmanLockApiError(
-                f"Alibaba live stream query failed: {last_message}"
-            )
-
-        def start_push_streaming(data: dict[str, Any]) -> dict[str, Any]:
-            relay_url = data.get("relayUrl")
-            if not isinstance(relay_url, str) or not relay_url:
-                raise DesmanLockApiError(
-                    "Alibaba live stream response contains no relay URL"
-                )
-            self.ali_invoke_thing_service(iot_id, "StartVideo")
-            return self.ali_invoke_thing_service(
-                iot_id,
-                "StartPushStreaming",
-                {
-                    "PushUrl": relay_url,
-                    "StreamType": stream_type,
-                    "Scheme": 0,
-                    "EncryptKey": "",
-                    "EncryptType": 0,
-                    "PreTime": 0,
-                },
-            )
-
-        if wake_up:
-            self.ali_wake_camera(iot_id)
-            try:
-                query_relay(attempts=3)
-            except DesmanLockApiError as err:
-                _LOGGER.debug(
-                    "Alibaba live stream warm-up query failed: %s",
-                    err,
-                )
-            time.sleep(1)
-
-        data = query_relay(attempts=3 if wake_up else 1)
-        data["directPlayable"] = False
-        if start_push:
-            try:
-                response = start_push_streaming(data)
-                data["pushStarted"] = True
-                data["pushResponse"] = response.get("data")
-            except DesmanLockApiError as err:
-                data["pushStarted"] = False
-                data["pushError"] = str(err)
-                raise
-        return data
-
-    def ali_stop_live_stream(self, iot_id: str, *, stream_type: int = 0) -> None:
-        """Ask the Alibaba device to stop pushing a live stream."""
-        try:
-            self.ali_invoke_thing_service(
-                iot_id,
-                "StopPushStreaming",
-                {"StreamType": stream_type},
-            )
-        finally:
-            self.ali_invoke_thing_service(iot_id, "AppHangUpVideo")
-
     def ensure_token(self) -> None:
         """Ensure token exists."""
         if not self.token:
-            self.login()
+            self._refresh_token(None)
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """Perform authenticated GET request, refreshing token once if needed."""
@@ -876,7 +709,7 @@ class DesmanLockApiClient:
             return self._request("GET", path, params=params)
         except DesmanLockAuthError:
             _LOGGER.debug("Authentication expired; logging in again")
-            self.login()
+            self._refresh_token(self.token)
             return self._request("GET", path, params=params)
 
     def post(self, path: str, data: dict[str, Any] | None = None) -> Any:
@@ -886,7 +719,7 @@ class DesmanLockApiClient:
             return self._request("POST", path, data=data)
         except DesmanLockAuthError:
             _LOGGER.debug("Authentication expired; logging in again")
-            self.login()
+            self._refresh_token(self.token)
             return self._request("POST", path, data=data)
 
     def lock_list(self) -> list[dict[str, Any]]:
@@ -1158,31 +991,46 @@ class DesmanLockApiClient:
             },
         )
 
+    async def _async_call(
+        self, func: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        """Run a blocking API call outside the event loop.
+
+        ``hass.async_add_executor_job`` is used when the client is bound to a
+        running Home Assistant instance so the call is tracked by the core
+        executor; the config flow runs before that and falls back to a thread.
+        """
+        if self.hass is not None:
+            return await self.hass.async_add_executor_job(
+                partial(func, *args, **kwargs)
+            )
+        return await asyncio.to_thread(func, *args, **kwargs)
+
     async def async_login(self) -> str:
         """Async login wrapper."""
-        return await asyncio.to_thread(self.login)
+        return await self._async_call(self.login)
 
     async def async_lock_list(self) -> list[dict[str, Any]]:
         """Async lock list wrapper."""
-        return await asyncio.to_thread(self.lock_list)
+        return await self._async_call(self.lock_list)
 
     async def async_lock_detail(self, lock_id: str) -> dict[str, Any]:
         """Async lock detail wrapper."""
-        return await asyncio.to_thread(self.lock_detail, lock_id)
+        return await self._async_call(self.lock_detail, lock_id)
 
     async def async_lock_detail_and_config(self, lock_id: str) -> dict[str, Any]:
         """Async lock detail and config wrapper."""
-        return await asyncio.to_thread(self.lock_detail_and_config, lock_id)
+        return await self._async_call(self.lock_detail_and_config, lock_id)
 
     async def async_lock_battery_curve(self, lock_id: str) -> dict[str, Any]:
         """Async lock battery curve wrapper."""
-        return await asyncio.to_thread(self.lock_battery_curve, lock_id)
+        return await self._async_call(self.lock_battery_curve, lock_id)
 
     async def async_lock_protocol_config(
         self, lock_mac: str, meter_type: str, firmware_version: str
     ) -> dict[str, Any]:
         """Return protocol capabilities asynchronously."""
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.lock_protocol_config, lock_mac, meter_type, firmware_version
         )
 
@@ -1195,7 +1043,7 @@ class DesmanLockApiClient:
         page_size: int = 5,
     ) -> list[dict[str, Any]]:
         """Async open door records wrapper."""
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.open_door_records,
             lock_id,
             page_number=page_number,
@@ -1207,7 +1055,7 @@ class DesmanLockApiClient:
         self, iot_id: str, picture_id: str
     ) -> tuple[bytes, str]:
         """Resolve and download an Alibaba picture asynchronously."""
-        return await asyncio.to_thread(self.picture, iot_id, picture_id)
+        return await self._async_call(self.picture, iot_id, picture_id)
 
     async def async_picture_tencent(
         self,
@@ -1215,114 +1063,82 @@ class DesmanLockApiClient:
         product_key: str,
         device_name: str,
         device_id: str,
-        token: str = "",
     ) -> tuple[bytes, str]:
         """Resolve and download a desman-cloud snapshot asynchronously."""
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.picture_tencent,
             picture_id,
             product_key,
             device_name,
             device_id,
-            token,
-        )
-
-    async def async_ali_live_stream(
-        self,
-        iot_id: str,
-        *,
-        wake_up: bool = True,
-        stream_type: int = 0,
-        start_push: bool = False,
-    ) -> dict[str, Any]:
-        """Return Alibaba LinkVisual live-stream parameters asynchronously."""
-        return await asyncio.to_thread(
-            self.ali_live_stream,
-            iot_id,
-            wake_up=wake_up,
-            stream_type=stream_type,
-            start_push=start_push,
-        )
-
-    async def async_ali_stop_live_stream(
-        self,
-        iot_id: str,
-        *,
-        stream_type: int = 0,
-    ) -> None:
-        """Ask the Alibaba device to stop pushing a live stream asynchronously."""
-        await asyncio.to_thread(
-            self.ali_stop_live_stream,
-            iot_id,
-            stream_type=stream_type,
         )
 
     async def async_dynamic_password(self, lock_id: str) -> Any:
         """Async dynamic password wrapper."""
-        return await asyncio.to_thread(self.dynamic_password, lock_id)
+        return await self._async_call(self.dynamic_password, lock_id)
 
     async def async_phone_open_control_state(self, lock_id: str) -> bool:
         """Run the phone unlock preflight asynchronously."""
-        return await asyncio.to_thread(self.phone_open_control_state, lock_id)
+        return await self._async_call(self.phone_open_control_state, lock_id)
 
     async def async_open_door_secret(
         self, lock_id: str, lock_mac: str
     ) -> dict[str, Any]:
         """Return the BLE challenge command asynchronously."""
-        return await asyncio.to_thread(self.open_door_secret, lock_id, lock_mac)
+        return await self._async_call(self.open_door_secret, lock_id, lock_mac)
 
     async def async_open_door_command(self, **kwargs: Any) -> dict[str, Any]:
         """Return the encrypted BLE unlock command asynchronously."""
-        return await asyncio.to_thread(self.open_door_command, **kwargs)
+        return await self._async_call(self.open_door_command, **kwargs)
 
     async def async_id2_enable_command(
         self, lock_mac: str, enabled: bool
     ) -> dict[str, Any]:
-        return await asyncio.to_thread(self.id2_enable_command, lock_mac, enabled)
+        return await self._async_call(self.id2_enable_command, lock_mac, enabled)
 
     async def async_id2_command_option(
         self, lock_mac: str, auth_code: str = "", id2: str = ""
     ) -> dict[str, Any]:
         """Return the LockOpenId2 command option asynchronously."""
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.id2_command_option, lock_mac, auth_code, id2
         )
 
     async def async_id2_token_needs_update(self, lock_mac: str) -> bool:
-        return await asyncio.to_thread(self.id2_token_needs_update, lock_mac)
+        return await self._async_call(self.id2_token_needs_update, lock_mac)
 
     async def async_id2_lock_id_command(self, lock_mac: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self.id2_lock_id_command, lock_mac)
+        return await self._async_call(self.id2_lock_id_command, lock_mac)
 
     async def async_id2_challenge_command(
         self, lock_mac: str, id2: str, *, is_fail: bool = False
     ) -> dict[str, Any]:
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.id2_challenge_command, lock_mac, id2, is_fail=is_fail
         )
 
     async def async_id2_upload_auth_code(
         self, lock_mac: str, id2: str, auth_code: str
     ) -> str:
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.id2_upload_auth_code, lock_mac, id2, auth_code
         )
 
     async def async_id2_token_r1_command(self, lock_mac: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self.id2_token_r1_command, lock_mac)
+        return await self._async_call(self.id2_token_r1_command, lock_mac)
 
     async def async_id2_verify_r1_command(
         self, lock_mac: str, enc_r1: str, random_r2: str
     ) -> dict[str, Any]:
-        return await asyncio.to_thread(
+        return await self._async_call(
             self.id2_verify_r1_command, lock_mac, enc_r1, random_r2
         )
 
     async def async_id2_decrypt_lock_data(
         self, lock_mac: str, packet: bytes
     ) -> bytes:
-        return await asyncio.to_thread(self.id2_decrypt_lock_data, lock_mac, packet)
+        return await self._async_call(self.id2_decrypt_lock_data, lock_mac, packet)
 
     async def async_digit_passwords(self, lock_id: str) -> list[dict[str, Any]]:
         """Async digit passwords wrapper."""
-        return await asyncio.to_thread(self.digit_passwords, lock_id)
+        return await self._async_call(self.digit_passwords, lock_id)

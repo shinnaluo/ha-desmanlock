@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.config_entries import (
@@ -16,7 +17,7 @@ from homeassistant.helpers import selector
 import voluptuous as vol
 
 from .api import DesmanLockApiClient, DesmanLockApiError
-from .exceptions import DesmanLockAuthError
+from .exceptions import DesmanLockAuthError, DesmanLockResponseError
 from .const import (
     CONF_LOCK_ID,
     CONF_PHONE,
@@ -38,6 +39,7 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
         """Initialize config flow."""
         self._user_input: dict[str, Any] = {}
         self._locks: list[dict[str, Any]] = []
+        self._reauth_entry: ConfigEntry | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -68,6 +70,10 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
                 ]
             except DesmanLockAuthError:
                 errors["base"] = "invalid_auth"
+            except DesmanLockResponseError:
+                # The cloud answered but refused for a reason that is not the
+                # password (rate limit, risk control, server error).
+                errors["base"] = "cloud_rejected"
             except DesmanLockApiError:
                 errors["base"] = "cannot_connect"
             else:
@@ -118,6 +124,55 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Start the re-authentication flow for an existing entry."""
+        self._reauth_entry = self.hass.config_entries.async_get_entry(
+            self.context["entry_id"]
+        )
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new password and verify it against the cloud."""
+        entry = self._reauth_entry
+        if entry is None:
+            return self.async_abort(reason="reauth_failed")
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api = DesmanLockApiClient(
+                phone=entry.data[CONF_PHONE],
+                password=user_input[CONF_PASSWORD],
+                region_id=entry.data.get(CONF_REGION_ID, DEFAULT_REGION_ID),
+            )
+            try:
+                await api.async_login()
+            except DesmanLockAuthError:
+                errors["base"] = "invalid_auth"
+            except DesmanLockResponseError:
+                errors["base"] = "cloud_rejected"
+            except DesmanLockApiError:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]},
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_PASSWORD): _password_selector()}
+            ),
+            description_placeholders={
+                "phone": str(entry.data.get(CONF_PHONE, ""))
+            },
+            errors=errors,
+        )
+
     async def _async_set_lock_unique_id(self, lock_id: str) -> None:
         """Set an ID that allows multiple locks from the same account."""
         await self.async_set_unique_id(f"{self._user_input[CONF_PHONE]}_{lock_id}")
@@ -138,7 +193,13 @@ class DesmanLockConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class DesmanLockOptionsFlow(OptionsFlowWithReload):
-    """Handle Desman Lock options."""
+    """Handle Desman Lock options.
+
+    Credentials stay in ``entry.data``: the password field is only a
+    "change password" input, left blank when the user tunes the polling
+    interval or the unlock-state hold window. That keeps the plaintext
+    password out of the options form payload.
+    """
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -148,6 +209,7 @@ class DesmanLockOptionsFlow(OptionsFlowWithReload):
         current_config = {**self.config_entry.data, **self.config_entry.options}
 
         if user_input is not None:
+            new_password = str(user_input.pop(CONF_PASSWORD, "") or "").strip()
             user_input[CONF_SCAN_INTERVAL] = int(
                 user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
             )
@@ -156,19 +218,31 @@ class DesmanLockOptionsFlow(OptionsFlowWithReload):
                     CONF_UNLOCK_HOLD_SECONDS, DEFAULT_UNLOCK_HOLD_SECONDS
                 )
             )
-            if user_input[CONF_PASSWORD] != current_config[CONF_PASSWORD]:
+
+            if new_password and new_password != current_config.get(CONF_PASSWORD):
                 api = DesmanLockApiClient(
                     phone=current_config[CONF_PHONE],
-                    password=user_input[CONF_PASSWORD],
-                    region_id=current_config.get(CONF_REGION_ID, DEFAULT_REGION_ID),
+                    password=new_password,
+                    region_id=current_config.get(
+                        CONF_REGION_ID, DEFAULT_REGION_ID
+                    ),
                 )
                 try:
                     await api.async_login()
                 except DesmanLockAuthError:
                     errors["base"] = "invalid_auth"
+                except DesmanLockResponseError:
+                    errors["base"] = "cloud_rejected"
                 except DesmanLockApiError:
                     errors["base"] = "cannot_connect"
                 else:
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry,
+                        data={
+                            **self.config_entry.data,
+                            CONF_PASSWORD: new_password,
+                        },
+                    )
                     return self.async_create_entry(title="", data=user_input)
             else:
                 return self.async_create_entry(title="", data=user_input)
@@ -228,13 +302,14 @@ def _user_schema(user_input: dict[str, Any] | None = None) -> vol.Schema:
 
 
 def _options_schema(config: dict[str, Any]) -> vol.Schema:
-    """Return options schema."""
+    """Return options schema.
+
+    The password field intentionally has no default so the current password
+    is never sent back to the browser; an empty value means "keep it".
+    """
     return vol.Schema(
         {
-            vol.Required(
-                CONF_PASSWORD,
-                default=config.get(CONF_PASSWORD, ""),
-            ): _password_selector(),
+            vol.Optional(CONF_PASSWORD, default=""): _password_selector(),
             vol.Optional(
                 CONF_SCAN_INTERVAL,
                 default=config.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),

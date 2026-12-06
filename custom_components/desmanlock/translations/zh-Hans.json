@@ -17,15 +17,24 @@
         "data": {
           "lock_id": "门锁"
         }
+      },
+      "reauth_confirm": {
+        "title": "重新登录德施曼账号",
+        "description": "云端已拒绝此前保存的登录凭据。请为 {phone} 重新输入密码。",
+        "data": {
+          "password": "密码"
+        }
       }
     },
     "error": {
       "cannot_connect": "无法连接德施曼云端，请检查网络、DNS 与代理设置",
       "invalid_auth": "账号或密码错误（云端拒绝登录，具体原因见日志）",
+      "cloud_rejected": "德施曼云端拒绝了本次请求（可能是限流、风控或服务端异常），请稍后重试，具体状态码见日志",
       "no_locks": "该账号下未找到门锁"
     },
     "abort": {
-      "already_configured": "该门锁已配置"
+      "already_configured": "该门锁已配置",
+      "reauth_failed": "重新认证失败，请删除该集成后重新添加"
     }
   },
   "options": {
@@ -33,14 +42,16 @@
       "init": {
         "title": "德施曼智能锁选项",
         "data": {
-          "password": "密码",
+          "password": "新密码（留空表示不修改）",
           "scan_interval": "扫描间隔（秒）",
           "unlock_hold_seconds": "解锁状态保持时间（秒）"
         }
       }
     },
     "error": {
-      "cannot_connect": "无法连接德施曼云端，请检查网络、DNS 与代理设置"
+      "cannot_connect": "无法连接德施曼云端，请检查网络、DNS 与代理设置",
+      "invalid_auth": "账号或密码错误（云端拒绝登录，具体原因见日志）",
+      "cloud_rejected": "德施曼云端拒绝了本次请求（可能是限流、风控或服务端异常），请稍后重试，具体状态码见日志"
     }
   },
   "entity": {

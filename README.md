@@ -33,7 +33,15 @@
 | 修正门锁状态卡住 | 上游把「最新一条开锁日志」当作持续状态，用指纹/人脸/App 开锁后会长期显示「已解锁」。v0.3.2 改为按日志时间衰减，并加定时器在窗口到期时主动刷新实体；新增 `state_expires_at` / `state_is_inferred` 属性与更细的 `state_source` 取值便于自查。 |
 | 修复安防抓拍无法显示（v0.4.0） | App 已把抓拍从阿里 LinkVisual 迁移到腾讯云 IoT Video，上游的阿里接口报 `9564 device no user` 导致破图。改为按告警时间戳本地拼接腾讯云对象 key，由德施曼云端用主账号签名换链，**无需手动抓取/更新会过期的腾讯 AccessToken**；抓拍图顺时针旋转 90° 正立显示；取图失败时显示内置占位图，不再破图。 |
 | 抓拍图自动清理（v0.4.0） | 自动化保存到 `www/cam/desman_<时间戳>.jpg` 的抓拍图超过 30 天自动删除：启动时清理一次，之后每 6 小时一次；按 HA 本地时区判断，只删规范命名的文件。新增 `desmanlock.cleanup_snapshots` 服务可按需手动清理并指定保留天数。 |
-| 版本号 | `0.4.0`。 |
+| 重新认证（v0.5.0） | 云端拒绝已保存的凭据时，Home Assistant 会弹出「重新登录德施曼账号」表单，只填新密码即可恢复。此前 `config_flow.py` 缺少 `async_step_reauth`，重认证流程会以 `unknown_step` 失败，用户只能删掉集成重装。 |
+| 登录失败分类（v0.5.0） | 只有云端明确的密码错误（`status=4` 或「密码错误」类文案）才提示「账号或密码错误」；限流、风控、服务端 5xx 改为「云端拒绝了本次请求」并附状态码，不再把所有拒绝都归咎于密码。 |
+| 选项页不再回填明文密码（v0.5.0） | 选项里的密码字段改为「新密码（留空表示不修改）」，只在改密时使用；凭据保存在配置条目 `data` 中，不再复制一份到 `options`，也不会把当前密码下发到浏览器。 |
+| 并发轮询（v0.5.0） | 门锁详情之外的 5 个接口改为并发请求，单次刷新从「最多 7 个串行请求」变成「详情 + 一轮并发」，最坏耗时约降到原来的 1/5；阻塞调用统一交给 HA 执行器托管，HTTP 连接按线程复用。 |
+| 服务需管理员权限（v0.5.0） | 5 个服务改用 `async_register_admin_service` 注册，非管理员用户无法通过服务直接读取动态密码/数字密码。 |
+| 移除实验性 camera 平台（v0.5.0） | `camera.py` 从未注册进 `PLATFORMS`，且依赖 HA 私有常量 `DATA_CAMERA_PREFS`，已删除（需要时可用 `git show v0.4.0:custom_components/desmanlock/camera.py` 取回）；同时清掉只服务它的 LinkVisual 直播与物模型代码约 250 行。 |
+| 时间属性统一（v0.5.0） | `last_unlock_at`、`state_expires_at` 统一为带时区的本地 ISO 时间，修掉「云端日志路径是本地无时区、本地开锁路径是 UTC」的混用；`image` 的「最后更新」改为抓拍实际拍摄时间。 |
+| 工程化（v0.5.0） | 新增 `pyproject.toml`（ruff）与 `Validate` 工作流：ruff、字节码编译、manifest/翻译键一致性检查，版本号非 semver 或中英翻译键不对称会直接失败。 |
+| 版本号 | `0.5.0`。 |
 
 **升级后需要改自动化**：原来调用 `lock.unlock` 的地方改为 `button.press`；原来读取 `lock.xxx` 状态的地方改为读取二元传感器。
 
@@ -63,7 +71,7 @@ state: "on"
 > [!IMPORTANT]
 > 如果之前在 HACS 里添加的是上游 `chliny/ha-desmanlock`，请先到 **HACS → 右上角菜单 → 自定义存储库** 删除该条目，再重新添加 `https://github.com/shinnaluo/ha-desmanlock`（类别选「集成」）。否则 HACS 会继续去上游检查更新，把旧的 `lock` 实体装回来。
 
-本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.4.0` 已发布。
+本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.5.0` 已发布。
 
 > [!NOTE]
 > GitHub 对 Fork 仓库默认可能禁用 Actions。若打标签后没有自动生成 Release，到 **Actions** 页面启用一次即可；HACS 的更新检测本身不依赖该工作流。
@@ -100,16 +108,28 @@ state: "on"
 3. 搜索 **Desman Lock** 或 **德施曼智能锁**。
 4. 输入德施曼账号手机号、密码和区域 ID。中国大陆账号通常保持默认区域 ID `1`。
 5. 如果账号绑定了多把门锁，选择需要接入的门锁。再次添加集成并选择其他门锁，即可将同一账号下的多把门锁全部接入。
-6. 在集成的「配置」选项中可调整「解锁状态保持时间」，默认 30 秒；设为 0 会关闭时间衰减，退回「按最新一条日志判断」的旧逻辑（不推荐）。
+6. 在集成的「配置」选项中可调整「解锁状态保持时间」，默认 30 秒；设为 0 会关闭时间衰减，退回「按最新一条日志判断」的旧逻辑（不推荐）。同一页面可修改扫描间隔，以及修改密码（留空表示保持不变，改密前会先向云端验证）。
+
+## 服务
+
+以下服务需 **管理员** 权限，均支持「返回响应」，可在开发者工具 → 服务或自动化 `response_variable` 中使用。多把门锁时需传 `lock_id`。
+
+| 服务 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `desmanlock.get_dynamic_password` | 读取当前动态密码 | `lock_id`（可选） |
+| `desmanlock.get_digit_passwords` | 读取数字密码列表 | `lock_id`（可选） |
+| `desmanlock.add_digit_password` | 新增数字密码 | `range_time`、`remarks`、`real_time_switch`、`alarm_switch` |
+| `desmanlock.update_digit_password` | 修改数字密码 | `id`、`remarks`、`range_time`、`state` |
+| `desmanlock.cleanup_snapshots` | 清理本地抓拍图 | `retention_days`（默认 30） |
 
 ## 已知限制
 
 - 依赖德施曼云端和网络连接，无法离线工作。
-- 抓拍图片通过阿里云 Link Visual 接口获取临时地址，仅支持云端仍保留的图片。
+- 抓拍图片由德施曼云端按告警时间戳签名换取腾讯云临时地址（v0.4.0 起），仅支持云端仍保留的图片；取不到时显示内置占位图。
 - **门锁状态是事件推断值，不是物理读数**（`state_is_inferred: true`）：云端没有实时锁舌/门磁字段。显式「自动上锁」记录优先；其他开锁事件只在发生后「解锁状态保持时间」（默认 30 秒）内显示「已解锁」，到期自动回到「已上锁」。窗口到期由定时器主动刷新，无需等下一次 5 分钟云端轮询。`state_source` 标明依据：`cloud_auto_lock`、`cloud_unlock_recent`、`cloud_unlock_expired`、`unlock_in_progress`、`auto_lock_timeout`、`cloud_record*`（无法解析时间或时区不匹配时退回旧逻辑）、`unknown`。
 - 蓝牙开锁要求 Home Assistant 主机（或支持主动连接的蓝牙代理）位于门锁通信范围内。
 - 成功建立 GATT 连接后，集成会保持并复用该连接，直到门锁主动断开或集成卸载。
-- 集成会读取门锁协议配置，并按 App 规则选择标准或 DH 密钥参数；ID2 安全芯片协议依赖厂商原生认证库，目前会明确返回不支持错误。
+- 集成会读取门锁协议配置，并按 App 规则选择标准（`00`/`01`）或 DH 密钥参数；ID2 安全芯片协议（`02`）已实现使能、激活、认证与命令加解密流程，实际能否落地取决于门锁固件与厂商认证库，失败时会在日志中给出具体阶段。
 - App 协议只提供主动开锁；调用上锁会直接返回不支持错误。
 
 ### 为什么拿不到真实锁状态（抓包结论）
@@ -125,9 +145,11 @@ state: "on"
 
 ## 故障排查
 
-- 提示**「账号或密码错误」**：云端明确拒绝了登录。请先确认德施曼 App 能用「手机号 + 密码」登录（一直用短信验证码登录的账号可能没有设置密码，需先在 App 里设置）；检查有无多余空格、大小写，以及中国大陆账号的区域 ID 是否为 `1`。云端对不存在的手机号、错误密码、错误区域都统一返回「密码错误」，所以日志里只会有这一句。
+- 提示**「账号或密码错误」**：云端明确返回了密码错误（`status=4` 或同期文案）。请先确认德施曼 App 能用「手机号 + 密码」登录（一直用短信验证码登录的账号可能没有设置密码，需先在 App 里设置）；检查有无多余空格、大小写，以及中国大陆账号的区域 ID 是否为 `1`。
+- 提示**「云端拒绝了本次请求」**（v0.5.0 起）：云端收到了请求但拒绝执行，通常是限流、风控或服务端异常，**不是密码问题**。日志里会打出 `code` 与原文，隔几分钟重试；连续出现请附日志提 issue。
+- 提示**「需要重新认证」**（v0.5.0 起）：到集成卡片点「重新认证」，只填密码即可；表单验证通过后会写回配置条目并自动重载，无需删除集成。
 - 提示**「无法连接德施曼云端」**：这才是真正的网络问题。检查 HA 容器能否解析并访问 `nyuwa.dsmxp.com`（Docker 版可用 `docker exec <容器名> curl -I https://nyuwa.dsmxp.com/` 测试）、DNS、代理和防火墙。
-- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且为 `0.4.0`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」。
+- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.5.0`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」。
 - 实体暂时不可用时，检查 Home Assistant 是否可以访问 `nyuwa.dsmxp.com`。
 - 如需提交问题，请附上 Home Assistant 版本、集成版本、门锁型号和已脱敏的相关日志。请勿公开账号、密码、动态密码、数字密码、Token 或门锁 ID。
 
@@ -144,6 +166,21 @@ logger:
 ```
 
 问题排查结束后，建议删除以上配置或将日志级别恢复为 `info`，避免产生过多日志。
+
+## 开发与发布
+
+本地自检（Python 3.12+）：
+
+```bash
+python -m pip install ruff
+ruff check custom_components
+python -m compileall -q custom_components
+```
+
+- `Validate` 工作流会跑 ruff、字节码编译，并检查 `manifest.json` 版本是否为 semver、`strings.json` 与 `translations/zh-Hans.json` 的键是否完全对称、`hacs.json` 与 `manifest.json` 名称是否一致。
+- 版本号三处同步：`manifest.json` 的 `version`、`hacs.json` 的最低 HA 版本声明、`vX.Y.Z` 标签。打标签会触发 `Release` 工作流打包 `desmanlock.zip`。
+- 修改文案时请同时更新 `strings.json`（英文源）与 `translations/zh-Hans.json`，否则 CI 会失败。
+- 历史遗留：实验性 `camera.py`（LinkVisual 直播）在 v0.5.0 移除，需要时可用 `git show v0.4.0:custom_components/desmanlock/camera.py` 取回。
 
 ## 免责声明
 

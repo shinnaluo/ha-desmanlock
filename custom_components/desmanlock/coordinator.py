@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -165,45 +166,17 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 previous_data.get("lock") or {},
             )
             lock_id = self.lock_id
-            detail: dict[str, Any] = {}
-            detail_config: dict[str, Any] = {}
-            open_records: list[dict[str, Any]] = []
-            alarm_records: list[dict[str, Any]] = []
-            action_records: list[dict[str, Any]] = []
+            # The lock detail decides whether this poll is usable at all, so
+            # it is fetched first; everything else is independent and runs
+            # concurrently instead of adding up to half a dozen round trips.
             detail = await self.api.async_lock_detail(lock_id)
-            try:
-                detail_config = await self.api.async_lock_detail_and_config(lock_id)
-            except DesmanLockAuthError:
-                raise
-            except DesmanLockApiError as err:
-                _LOGGER.debug("Failed to fetch lock detailAndConfig: %s", err)
-            battery_curve: dict[str, Any] = {}
-            try:
-                battery_curve = await self.api.async_lock_battery_curve(lock_id)
-            except DesmanLockAuthError:
-                raise
-            except DesmanLockApiError as err:
-                _LOGGER.debug("Failed to fetch lock battery curve: %s", err)
-            for record_type, previous_key in (
-                (LOG_TYPE_OPEN_DOOR, "records"),
-                (LOG_TYPE_ALARM, "alarm_records"),
-                (LOG_TYPE_ACTION, "action_records"),
-            ):
-                try:
-                    records = await self.api.async_open_door_records(
-                        lock_id, record_type=record_type
-                    )
-                except DesmanLockAuthError:
-                    raise
-                except DesmanLockApiError as err:
-                    _LOGGER.debug("Failed to fetch record type %s: %s", record_type, err)
-                    records = previous_data.get(previous_key) or []
-                if record_type == LOG_TYPE_OPEN_DOOR:
-                    open_records = records
-                elif record_type == LOG_TYPE_ALARM:
-                    alarm_records = records
-                else:
-                    action_records = records
+            (
+                detail_config,
+                battery_curve,
+                open_records,
+                alarm_records,
+                action_records,
+            ) = await self._async_fetch_secondary(lock_id, previous_data)
             detail = _merge_current_with_previous(
                 detail,
                 previous_data.get("detail") or {},
@@ -248,6 +221,53 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except DesmanLockApiError as err:
             raise UpdateFailed(str(err)) from err
+
+    async def _async_fetch_secondary(
+        self, lock_id: str, previous_data: dict[str, Any]
+    ) -> tuple[
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        """Fetch the secondary endpoints concurrently, tolerating failures.
+
+        A failing optional endpoint keeps the previously known value instead
+        of failing the whole poll, but an expired session still has to abort
+        so Home Assistant can start the re-authentication flow.
+        """
+        results = await asyncio.gather(
+            self.api.async_lock_detail_and_config(lock_id),
+            self.api.async_lock_battery_curve(lock_id),
+            self.api.async_open_door_records(
+                lock_id, record_type=LOG_TYPE_OPEN_DOOR
+            ),
+            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ALARM),
+            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ACTION),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, DesmanLockAuthError):
+                raise result
+
+        def pick(index: int, previous_key: str, empty: Any) -> Any:
+            """Return the fresh value, the previous one, or an empty default."""
+            result = results[index]
+            if isinstance(result, BaseException):
+                if not isinstance(result, DesmanLockApiError):
+                    raise UpdateFailed(str(result)) from result
+                _LOGGER.debug("Failed to fetch %s: %s", previous_key, result)
+                return previous_data.get(previous_key) or empty
+            return result or empty
+
+        return (
+            pick(0, "detail_config", {}),
+            pick(1, "battery_curve", {}),
+            pick(2, "records", []),
+            pick(3, "alarm_records", []),
+            pick(4, "action_records", []),
+        )
 
     def _select_lock(self, locks: list[dict[str, Any]]) -> dict[str, Any]:
         """Select the configured lock."""

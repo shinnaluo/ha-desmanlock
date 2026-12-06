@@ -17,15 +17,24 @@
         "data": {
           "lock_id": "Lock"
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "The Desman cloud rejected the stored credentials. Enter the password for {phone} again.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
       "cannot_connect": "Unable to reach the Desman cloud (check network, DNS and proxy settings)",
       "invalid_auth": "Account or password rejected by the Desman cloud (see the log for the exact reason)",
+      "cloud_rejected": "The Desman cloud rejected the request (rate limit, risk control or a server error). See the log for the status code and retry later",
       "no_locks": "No locks were found on this account"
     },
     "abort": {
-      "already_configured": "This lock is already configured"
+      "already_configured": "This lock is already configured",
+      "reauth_failed": "Re-authentication failed; remove and add the integration again"
     }
   },
   "options": {
@@ -33,14 +42,16 @@
       "init": {
         "title": "Desman Lock options",
         "data": {
-          "password": "Password",
+          "password": "New password (leave blank to keep the current one)",
           "scan_interval": "Scan interval (seconds)",
           "unlock_hold_seconds": "Unlock state hold (seconds)"
         }
       }
     },
     "error": {
-      "cannot_connect": "Unable to reach the Desman cloud (check network, DNS and proxy settings)"
+      "cannot_connect": "Unable to reach the Desman cloud (check network, DNS and proxy settings)",
+      "invalid_auth": "Account or password rejected by the Desman cloud (see the log for the exact reason)",
+      "cloud_rejected": "The Desman cloud rejected the request (rate limit, risk control or a server error). See the log for the status code and retry later"
     }
   },
   "entity": {

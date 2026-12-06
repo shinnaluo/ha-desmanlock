@@ -15,6 +15,7 @@ from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import slugify
 
@@ -72,6 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -
         phone=config[CONF_PHONE],
         password=config[CONF_PASSWORD],
         region_id=config.get(CONF_REGION_ID, DEFAULT_REGION_ID),
+        hass=hass,
     )
     coordinator = DesmanLockDataUpdateCoordinator(
         hass,
@@ -235,21 +237,24 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         )
         return {"data": result}
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_GET_DYNAMIC_PASSWORD,
         get_dynamic_password,
         schema=vol.Schema({SERVICE_LOCK_ID: cv.string}),
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_GET_DIGIT_PASSWORDS,
         get_digit_passwords,
         schema=vol.Schema({SERVICE_LOCK_ID: cv.string}),
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_ADD_DIGIT_PASSWORD,
         add_digit_password,
@@ -264,7 +269,8 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_UPDATE_DIGIT_PASSWORD,
         update_digit_password,
@@ -288,7 +294,8 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         deleted, kept = await async_purge_expired_snapshots(hass, retention)
         return {"deleted": deleted, "kept": kept, "retention_days": retention}
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_CLEANUP_SNAPSHOTS,
         cleanup_snapshots,
@@ -311,7 +318,13 @@ def _coordinator_from_call(hass: HomeAssistant, call: ServiceCall) -> DesmanLock
         entry for entry in entries if entry.state is ConfigEntryState.LOADED
     ]
     if not requested_lock_id and len(loaded_entries) > 1:
-        raise HomeAssistantError("lock_id is required when multiple locks are configured")
+        available = ", ".join(
+            str(entry.runtime_data.lock_id) for entry in loaded_entries
+        )
+        raise HomeAssistantError(
+            "lock_id is required when multiple locks are configured "
+            f"(available: {available})"
+        )
     for entry in entries:
         if entry.state is not ConfigEntryState.LOADED:
             continue

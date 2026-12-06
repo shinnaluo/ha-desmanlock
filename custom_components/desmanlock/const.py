@@ -11,9 +11,10 @@ CONF_REGION_ID = "region_id"
 DEFAULT_REGION_ID = "1"
 DEFAULT_SCAN_INTERVAL = 300
 
-# camera.py is intentionally not registered until the LinkVisual media pipeline
-# can run entirely inside the integration. This also prevents preview requests
-# from waking the peephole camera or creating cloud stream sessions.
+# The experimental LinkVisual camera platform (removed in v0.5.0) is not
+# registered: previewing a stream wakes the peephole camera and creates cloud
+# stream sessions, and the module depended on a private HA constant. The
+# snapshot image platform above covers the alarm pictures instead.
 PLATFORMS = ["binary_sensor", "button", "image", "sensor"]
 
 # The cloud exposes no real-time bolt/door state. A successful unlock is shown

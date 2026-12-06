@@ -12,7 +12,6 @@ from homeassistant.const import EntityCategory, PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
 from .coordinator import DesmanLockDataUpdateCoordinator
 from .entity import DesmanLockEntity, entity_identity, entity_unique_id
 from .helpers import extract_open_user, latest_open_time_record, latest_open_user_record

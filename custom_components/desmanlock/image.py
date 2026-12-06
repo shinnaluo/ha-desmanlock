@@ -19,6 +19,7 @@ from .api import DesmanLockApiError
 from .const import DOMAIN
 from .coordinator import DesmanLockDataUpdateCoordinator
 from .entity import DesmanLockEntity, entity_identity, entity_unique_id
+from .helpers import parse_log_datetime
 
 # Shown instead of a broken image when the cloud snapshot cannot be resolved.
 # The upstream LinkVisual endpoint currently rejects this account's device
@@ -248,5 +249,21 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
         self._image_signature = signature
         self._image_bytes = None
         self._cached_image = None
-        self._attr_image_last_updated = dt_util.utcnow() if signature[0] else None
+        self._attr_image_last_updated = self._snapshot_last_updated(
+            record.get("datetime")
+        )
         self.async_update_token()
+
+    @staticmethod
+    def _snapshot_last_updated(recorded: str | None) -> datetime | None:
+        """Return the capture time of the current snapshot.
+
+        Using the alarm time instead of "now" keeps the Home Assistant
+        "last updated" value meaningful for an image that may be hours old.
+        """
+        if not recorded:
+            return None
+        parsed = parse_log_datetime(recorded)
+        if parsed is None:
+            return dt_util.utcnow()
+        return parsed.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
