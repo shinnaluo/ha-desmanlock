@@ -33,12 +33,13 @@ APP_VERSION_CODE = "20828"
 USER_AGENT = f"desmanlock/{APP_VERSION}"
 
 ATTR_LOCK_ID = "lock_id"
-ATTR_LOCK_MAC = "lock_mac"
-ATTR_LOCK_TYPE = "lock_type"
-ATTR_OPEN_CONTENT = "open_content"
-ATTR_OPEN_LOG_TYPE = "open_log_type"
-ATTR_OPEN_TIME = "open_time"
-ATTR_OPEN_USER = "open_user"
+
+# Alibaba Cloud API Gateway credentials compiled into the DesMan Android app.
+# They are an app-level (not per-user) credential required by the LinkVisual
+# snapshot endpoint and cannot be rotated from this integration, so they are
+# documented here instead of hiding in the request-signing code.
+ALI_IOT_APP_KEY = "27572231"
+ALI_IOT_APP_SECRET = "12e0452d8b5173804109fceba4bdcaa5"
 
 # RecordType values mapped to DataLockOpenLockDetail.logTypeInt in the app.
 LOG_TYPE_OPEN_DOOR = 1

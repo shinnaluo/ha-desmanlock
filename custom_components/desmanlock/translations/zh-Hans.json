@@ -34,7 +34,8 @@
     },
     "abort": {
       "already_configured": "该门锁已配置",
-      "reauth_failed": "重新认证失败，请删除该集成后重新添加"
+      "reauth_failed": "重新认证失败，请删除该集成后重新添加",
+      "reauth_successful": "重新认证成功"
     }
   },
   "options": {
@@ -152,6 +153,30 @@
       "face_available_count": {"name": "可用人脸数量"},
       "doorbell_volume": {"name": "门铃音量"}
     }
+  },
+  "exceptions": {
+    "lock_unavailable": {"message": "还没拿到门锁 ID 或蓝牙 MAC，等下一次云端刷新后再试。"},
+    "phone_unlock_blocked": {"message": "德施曼云端当前拒绝该门锁的手机开锁，请先打开一次德施曼 App 再重试。"},
+    "lock_out_of_range": {"message": "门锁 {lock_mac} 不在蓝牙范围内，请先唤醒键盘再试。"},
+    "challenge_rejected": {"message": "门锁拒绝了挑战命令（应答码 {ack}）。"},
+    "invalid_unlock_response": {"message": "门锁返回的开锁应答格式异常。"},
+    "unlock_rejected": {"message": "门锁拒绝了开锁命令（应答码 {ack}）。"},
+    "id2_token_length": {"message": "ID2 token/R1 应答应为 64 个字符，实际收到 {length} 个。"},
+    "id2_unsupported_command": {"message": "门锁下发了不支持的 ID2 命令 {command}。"},
+    "id2_duplicate_command": {"message": "门锁重复下发了 ID2 命令 0x66。"},
+    "id2_command_failed": {"message": "ID2 命令 0x65 失败（应答码 {ack}，数据 {data_length} 字节）。"},
+    "id2_retry_limit": {"message": "ID2 状态机重试次数已超限。"},
+    "id2_step_failed": {"message": "ID2 步骤 {step} 失败，门锁应答码 {ack}。"},
+    "ble_no_response": {"message": "门锁没有回应蓝牙命令，请先唤醒键盘再试。"},
+    "missing_command": {"message": "云端返回内容里没有命令字段。"},
+    "invalid_command_hex": {"message": "云端返回的命令不是合法的十六进制数据。"},
+    "empty_command": {"message": "云端返回的命令为空。"},
+    "invalid_utf8": {"message": "{description} 应答不是合法的 UTF-8 文本。"},
+    "empty_response": {"message": "{description} 应答为空。"},
+    "snapshot_unavailable": {"message": "抓拍图暂不可用：{reason}"},
+    "lock_id_required": {"message": "配置了多把门锁，请指定 lock_id。可用：{available}。"},
+    "no_loaded_entry": {"message": "没有已加载的德施曼门锁配置。"},
+    "missing_lock_id": {"message": "该配置条目没有门锁 ID，请删除集成后重新添加。"}
   },
   "services": {
     "get_dynamic_password": {

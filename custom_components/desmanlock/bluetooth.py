@@ -13,12 +13,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .api import DesmanLockApiClient
+from .const import DOMAIN
 
 WRITE_CHARACTERISTIC = "0000ffe9-0000-1000-8000-00805f9b34fb"
 NOTIFY_CHARACTERISTIC = "0000ffe4-0000-1000-8000-00805f9b34fb"
 RESPONSE_TIMEOUT = 15
-CONNECTION_TIMEOUT = 100
-SCAN_TIMEOUT = 100
+# Keep a failed unlock responsive: the button call blocks until both the
+# connection attempt and the scan have finished, so long timeouts turn into a
+# two-minute stall with no feedback in the UI.
+CONNECTION_TIMEOUT = 30
+SCAN_TIMEOUT = 20
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,11 +89,11 @@ class DesmanBluetoothLock:
         lock_id = str(self._lock.get("lockId") or self._detail.get("lockId") or "")
         lock_mac = str(self._detail.get("lockMac") or self._lock.get("lockMac") or "").upper()
         if not lock_id or not lock_mac:
-            raise HomeAssistantError("Desman lock ID or Bluetooth MAC is unavailable")
+            raise _error("lock_unavailable")
 
         _LOGGER.debug("Running Desman phone unlock preflight for lock %s", lock_id)
         if not await self._api.async_phone_open_control_state(lock_id):
-            raise HomeAssistantError("The Desman server does not allow phone unlock in the current environment")
+            raise _error("phone_unlock_blocked")
 
         protocol = await self._async_protocol(lock_mac)
         _LOGGER.debug(
@@ -117,7 +121,7 @@ class DesmanBluetoothLock:
             )
             ble_device = await async_find_desman_device(lock_mac)
         if client is None and ble_device is None:
-            raise HomeAssistantError(f"Desman lock {lock_mac} is not in Bluetooth range; wake its keypad and retry")
+            raise _error("lock_out_of_range", lock_mac=lock_mac)
 
         if client is None:
             _LOGGER.debug(
@@ -159,7 +163,7 @@ class DesmanBluetoothLock:
             challenge_ack,
         )
         if challenge_ack != 0:
-            raise HomeAssistantError(f"Desman lock rejected the challenge command with acknowledgement {challenge_ack}")
+            raise _error("challenge_rejected", ack=challenge_ack)
         # LockBleUtils' default response-data mode passes the analyzer's data
         # area (without frame header, ACK, and CRC) to the standard opener.
         secret_reply = _response_data(challenge_reply)
@@ -204,9 +208,9 @@ class DesmanBluetoothLock:
             unlock_ack,
         )
         if len(unlock_reply) < 8 or unlock_reply[2] != unlock_command[2]:
-            raise HomeAssistantError("Desman lock returned an invalid unlock response")
+            raise _error("invalid_unlock_response")
         if unlock_ack != 0:
-            raise HomeAssistantError(f"Desman lock rejected the unlock command with acknowledgement {unlock_ack}")
+            raise _error("unlock_rejected", ack=unlock_ack)
 
     async def _async_protocol(self, lock_mac: str) -> str:
         """Select the app protocol from current device capabilities."""
@@ -257,9 +261,7 @@ class DesmanBluetoothLock:
         # bytes as a 64-character hexadecimal string before splitting it.
         token_response = _response_data(reply).hex().upper()
         if len(token_response) != 64:
-            raise HomeAssistantError(
-                f"Desman ID2 token/R1 response must contain 64 characters (received {len(token_response)})"
-            )
+            raise _error("id2_token_length", length=len(token_response))
         verify = _command_bytes(
             await self._api.async_id2_verify_r1_command(lock_mac, token_response[:32], token_response[32:])
         )
@@ -273,13 +275,13 @@ class DesmanBluetoothLock:
             command = _command_bytes(await self._api.async_id2_command_option(lock_mac, auth_code=auth_code, id2=id2))
             command_id = command[2] if len(command) > 2 else -1
             if command_id not in (0x65, 0x66):
-                raise HomeAssistantError(f"LockOpenId2 returned unsupported command 0x{command_id:02X}")
+                raise _error("id2_unsupported_command", command=f"0x{command_id:02X}")
             reply = await self._async_id2_exchange(client, command, f"open-option-{command_id:02x}")
             ack = reply[5]
             data = _response_data(reply)
             if command_id == 0x66:
                 if auth_code:
-                    raise HomeAssistantError("LockOpenId2 returned command 0x66 more than once")
+                    raise _error("id2_duplicate_command")
                 auth_code = _response_text(reply, "ID2 authentication code")
                 _LOGGER.debug(
                     "LockOpenId2 received authentication code: length=%s",
@@ -300,8 +302,8 @@ class DesmanBluetoothLock:
                     attempt + 1,
                 )
                 continue
-            raise HomeAssistantError(f"LockOpenId2 0x65 failed: ack={ack} data_length={len(data)}")
-        raise HomeAssistantError("LockOpenId2 state-machine retry limit exceeded")
+            raise _error("id2_command_failed", ack=ack, data_length=len(data))
+        raise _error("id2_retry_limit")
 
     async def _async_id2_exchange(self, client: Any, command: bytes, step: str) -> bytes:
         """Send one ID2 command and validate its framed response."""
@@ -322,7 +324,7 @@ class DesmanBluetoothLock:
             len(_response_data(reply)),
         )
         if ack not in (0, 1, 2):
-            raise HomeAssistantError(f"Desman ID2 {step} command failed with lock acknowledgement {ack}")
+            raise _error("id2_step_failed", step=step, ack=ack)
         return reply
 
     async def _async_write_and_wait(self, client: Any, command: bytes) -> bytes:
@@ -363,7 +365,7 @@ class DesmanBluetoothLock:
             except Exception:
                 _LOGGER.debug("Failed to disconnect Desman BLE client", exc_info=True)
             if isinstance(err, TimeoutError):
-                raise HomeAssistantError("Desman lock did not answer the Bluetooth command") from err
+                raise _error("ble_no_response") from err
             raise
         finally:
             try:
@@ -372,17 +374,26 @@ class DesmanBluetoothLock:
                 _LOGGER.debug("Failed to stop Desman BLE notifications", exc_info=True)
 
 
+def _error(translation_key: str, **placeholders: Any) -> HomeAssistantError:
+    """Build a HomeAssistantError whose message is translated by the frontend."""
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=translation_key,
+        translation_placeholders={key: str(value) for key, value in placeholders.items()},
+    )
+
+
 def _command_bytes(data: dict[str, Any]) -> bytes:
     """Extract the hexadecimal command returned by either command endpoint."""
     command = data.get("command") or data.get("cmd") or data.get("hex")
     if not isinstance(command, str):
-        raise HomeAssistantError("Desman command response does not contain a command")
+        raise _error("missing_command")
     try:
         command_bytes = bytes.fromhex(command.replace(" ", ""))
     except ValueError as err:
-        raise HomeAssistantError("Desman command response contains invalid hex data") from err
+        raise _error("invalid_command_hex") from err
     if not command_bytes:
-        raise HomeAssistantError("Desman command response contains an empty command")
+        raise _error("empty_command")
     return command_bytes
 
 
@@ -410,9 +421,9 @@ def _response_text(packet: bytes, description: str) -> str:
     try:
         value = _response_data(packet).decode("utf-8")
     except UnicodeDecodeError as err:
-        raise HomeAssistantError(f"Desman {description} response is not valid UTF-8") from err
+        raise _error("invalid_utf8", description=description) from err
     if not value:
-        raise HomeAssistantError(f"Desman {description} response is empty")
+        raise _error("empty_response", description=description)
     return value
 
 

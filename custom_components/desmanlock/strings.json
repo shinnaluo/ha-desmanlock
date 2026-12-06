@@ -34,7 +34,8 @@
     },
     "abort": {
       "already_configured": "This lock is already configured",
-      "reauth_failed": "Re-authentication failed; remove and add the integration again"
+      "reauth_failed": "Re-authentication failed; remove and add the integration again",
+      "reauth_successful": "Re-authentication was successful"
     }
   },
   "options": {
@@ -151,6 +152,74 @@
       "face_used_count": {"name": "Used face count"},
       "face_available_count": {"name": "Available face count"},
       "doorbell_volume": {"name": "Doorbell volume"}
+    }
+  },
+  "exceptions": {
+    "lock_unavailable": {
+      "message": "The lock ID or Bluetooth MAC is not known yet. Wait for the next cloud refresh and try again."
+    },
+    "phone_unlock_blocked": {
+      "message": "The Desman cloud currently refuses phone unlock for this lock. Open the Desman app once and retry."
+    },
+    "lock_out_of_range": {
+      "message": "Lock {lock_mac} is not in Bluetooth range. Wake its keypad and try again."
+    },
+    "challenge_rejected": {
+      "message": "The lock rejected the challenge command (acknowledgement {ack})."
+    },
+    "invalid_unlock_response": {
+      "message": "The lock returned an unexpected unlock response."
+    },
+    "unlock_rejected": {
+      "message": "The lock rejected the unlock command (acknowledgement {ack})."
+    },
+    "id2_token_length": {
+      "message": "The ID2 token/R1 response should contain 64 characters but contained {length}."
+    },
+    "id2_unsupported_command": {
+      "message": "The lock requested an unsupported ID2 command {command}."
+    },
+    "id2_duplicate_command": {
+      "message": "The lock returned ID2 command 0x66 more than once."
+    },
+    "id2_command_failed": {
+      "message": "ID2 command 0x65 failed (acknowledgement {ack}, {data_length} data bytes)."
+    },
+    "id2_retry_limit": {
+      "message": "The ID2 state machine exceeded its retry limit."
+    },
+    "id2_step_failed": {
+      "message": "ID2 step {step} failed with lock acknowledgement {ack}."
+    },
+    "ble_no_response": {
+      "message": "The lock did not answer the Bluetooth command. Wake its keypad and try again."
+    },
+    "missing_command": {
+      "message": "The cloud response does not contain a command."
+    },
+    "invalid_command_hex": {
+      "message": "The command returned by the cloud is not valid hexadecimal."
+    },
+    "empty_command": {
+      "message": "The command returned by the cloud is empty."
+    },
+    "invalid_utf8": {
+      "message": "The {description} response is not valid UTF-8."
+    },
+    "empty_response": {
+      "message": "The {description} response is empty."
+    },
+    "snapshot_unavailable": {
+      "message": "The alarm snapshot is not available: {reason}"
+    },
+    "lock_id_required": {
+      "message": "Several locks are configured; pass lock_id. Available: {available}."
+    },
+    "no_loaded_entry": {
+      "message": "No loaded Desman Lock entry is available."
+    },
+    "missing_lock_id": {
+      "message": "This config entry has no lock ID. Remove the integration and add it again."
     }
   },
   "services": {

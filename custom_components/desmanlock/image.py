@@ -139,8 +139,16 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
 
     @property
     def available(self) -> bool:
-        """Return whether the snapshot can be resolved."""
-        return super().available and bool(self.record_data.get("pic")) and self.iot_id is not None
+        """Return whether the snapshot can be resolved.
+
+        Newer devices have no Alibaba ``iotId`` at all: their alarm snapshots
+        only exist in Tencent IoT Video, addressed by productKey/deviceName.
+        Requiring ``iotId`` would keep the entity permanently unavailable on
+        exactly those locks, so either transport is enough.
+        """
+        if not super().available or not self.record_data.get("pic"):
+            return False
+        return self.iot_id is not None or self._tencent_ids() is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -208,7 +216,11 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
             # once the snapshot becomes available or the cloud recovers.
             fallback = _placeholder_bytes()
             if fallback is None:
-                raise HomeAssistantError(str(last_error)) from last_error
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="snapshot_unavailable",
+                    translation_placeholders={"reason": str(last_error)},
+                ) from last_error
             self._attr_content_type = "image/jpeg"
             if signature == self._image_signature:
                 self._image_bytes = fallback

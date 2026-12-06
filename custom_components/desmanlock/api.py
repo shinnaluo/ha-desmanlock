@@ -23,6 +23,8 @@ from PIL import Image as PILImage
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    ALI_IOT_APP_KEY,
+    ALI_IOT_APP_SECRET,
     APP_VERSION,
     APP_VERSION_CODE,
     BASE_URL,
@@ -64,8 +66,6 @@ _ROTATE_MAP = {
 
 _ALI_OPEN_ACCOUNT_HOST = "sdk.openaccount.aliyun.com"
 _ALI_IOT_HOST = "api.link.aliyun.com"
-_ALI_IOT_APP_KEY = "27572231"
-_ALI_IOT_APP_SECRET = "12e0452d8b5173804109fceba4bdcaa5"
 _ALI_AUTH_ERROR_CODES = {401, 26101, 26251}
 
 _AUTH_ERROR_CODES = {"401", "403", "10001", "10002"}
@@ -304,7 +304,7 @@ class DesmanLockApiClient:
         string_to_sign += resource
         signature = base64.b64encode(
             hmac.new(
-                _ALI_IOT_APP_SECRET.encode(),
+                ALI_IOT_APP_SECRET.encode(),
                 string_to_sign.encode(),
                 hashlib.sha1,
             ).digest()
@@ -329,7 +329,7 @@ class DesmanLockApiClient:
             "date": formatdate(usegmt=True),
             "host": host,
             "user-agent": "ALIYUN-ANDROID-DEMO",
-            "x-ca-key": _ALI_IOT_APP_KEY,
+            "x-ca-key": ALI_IOT_APP_KEY,
             "x-ca-nonce": str(uuid4()),
             "x-ca-signature-method": "HmacSHA1",
             "x-ca-timestamp": str(int(time.time() * 1000)),
@@ -364,7 +364,7 @@ class DesmanLockApiClient:
         path = "/api/prd/loginbyoauth.json"
         request = {
             "oauthPlateform": 23,
-            "oauthAppKey": _ALI_IOT_APP_KEY,
+            "oauthAppKey": ALI_IOT_APP_KEY,
             "authCode": self.token,
             "riskControlInfo": {
                 "platformName": "android",
@@ -453,7 +453,7 @@ class DesmanLockApiClient:
             {
                 "request": {
                     "authCode": session_id,
-                    "appKey": _ALI_IOT_APP_KEY,
+                    "appKey": ALI_IOT_APP_KEY,
                     "accountType": "OA_SESSION",
                 }
             },
@@ -586,14 +586,21 @@ class DesmanLockApiClient:
         }
         headers = self._headers()
         headers["Content-Type"] = "application/json;charset=utf-8"
-        link_resp = self._session.post(
-            f"{BASE_URL}{DSM_TENCENT_THUMBNAIL_PATH}",
-            headers=headers,
-            data=json.dumps(body),
-            timeout=REQUEST_TIMEOUT,
-        )
-        link_resp.raise_for_status()
-        payload = link_resp.json()
+        try:
+            link_resp = self._session.post(
+                f"{BASE_URL}{DSM_TENCENT_THUMBNAIL_PATH}",
+                headers=headers,
+                data=json.dumps(body),
+                timeout=REQUEST_TIMEOUT,
+            )
+            link_resp.raise_for_status()
+            payload = link_resp.json()
+        except requests.RequestException as err:
+            raise DesmanLockApiError(f"Tencent thumbnail request failed: {type(err).__name__}") from err
+        except (ValueError, TypeError) as err:
+            raise DesmanLockApiError("Tencent thumbnail returned invalid JSON") from err
+        if not isinstance(payload, dict):
+            raise DesmanLockApiError("Tencent thumbnail returned an invalid payload")
         if payload.get("success") is not True:
             raise DesmanLockApiError(
                 f"Tencent thumbnail signing failed: "
@@ -770,36 +777,6 @@ class DesmanLockApiClient:
                 {"lockMac": lock_mac, "authCode": auth_code, "id2": id2},
             )
         )
-
-    def id2_token_needs_update(self, lock_mac: str) -> bool:
-        """Return whether the cloud-side ID2 token must be activated again."""
-        data = self.get("/nyuwa/id2/token/expires", {"lockMac": lock_mac})
-        if isinstance(data, list):
-            data = data[0] if data else {}
-        return bool(data.get("needUpdate")) if isinstance(data, dict) else bool(data)
-
-    def id2_lock_id_command(self, lock_mac: str) -> dict[str, Any]:
-        """Return command 0x6A which reads the secure element ID2 value."""
-        return self._command_data(self.get("/nyuwa/command/0x6A", {"lockMac": lock_mac}))
-
-    def id2_challenge_command(self, lock_mac: str, id2: str, *, is_fail: bool = False) -> dict[str, Any]:
-        """Return the ID2 activation challenge command."""
-        return self._command_data(
-            self.get(
-                "/nyuwa/id2/challenge/get",
-                {"lockMac": lock_mac, "id2": id2, "isFail": str(is_fail).lower()},
-            )
-        )
-
-    def id2_upload_auth_code(self, lock_mac: str, id2: str, auth_code: str) -> str:
-        """Upload the lock authentication code and return its cloud token."""
-        data = self.get(
-            "/nyuwa/id2/verify/token/get",
-            {"lockMac": lock_mac, "id2": id2, "authCode": auth_code},
-        )
-        if isinstance(data, list):
-            data = data[0] if data else {}
-        return str(data.get("token") or "") if isinstance(data, dict) else str(data or "")
 
     def id2_token_r1_command(self, lock_mac: str) -> dict[str, Any]:
         """Return command 0x68 containing the token and random R1."""
@@ -1004,18 +981,6 @@ class DesmanLockApiClient:
         """Return the LockOpenId2 command option asynchronously."""
         return await self._async_call(self.id2_command_option, lock_mac, auth_code, id2)
 
-    async def async_id2_token_needs_update(self, lock_mac: str) -> bool:
-        return await self._async_call(self.id2_token_needs_update, lock_mac)
-
-    async def async_id2_lock_id_command(self, lock_mac: str) -> dict[str, Any]:
-        return await self._async_call(self.id2_lock_id_command, lock_mac)
-
-    async def async_id2_challenge_command(self, lock_mac: str, id2: str, *, is_fail: bool = False) -> dict[str, Any]:
-        return await self._async_call(self.id2_challenge_command, lock_mac, id2, is_fail=is_fail)
-
-    async def async_id2_upload_auth_code(self, lock_mac: str, id2: str, auth_code: str) -> str:
-        return await self._async_call(self.id2_upload_auth_code, lock_mac, id2, auth_code)
-
     async def async_id2_token_r1_command(self, lock_mac: str) -> dict[str, Any]:
         return await self._async_call(self.id2_token_r1_command, lock_mac)
 
@@ -1028,3 +993,39 @@ class DesmanLockApiClient:
     async def async_digit_passwords(self, lock_id: str) -> list[dict[str, Any]]:
         """Async digit passwords wrapper."""
         return await self._async_call(self.digit_passwords, lock_id)
+
+    async def async_add_digit_password(
+        self,
+        lock_id: str,
+        real_time_switch: int,
+        range_time: str,
+        remarks: str = "",
+        alarm_switch: int = 0,
+    ) -> Any:
+        """Async add digit password wrapper."""
+        return await self._async_call(
+            self.add_digit_password,
+            lock_id,
+            real_time_switch,
+            range_time,
+            remarks,
+            alarm_switch,
+        )
+
+    async def async_update_digit_password(
+        self,
+        password_id: str,
+        remarks: str,
+        real_time_switch: int,
+        range_time: str,
+        state: int,
+    ) -> Any:
+        """Async update digit password wrapper."""
+        return await self._async_call(
+            self.update_digit_password,
+            password_id,
+            remarks,
+            real_time_switch,
+            range_time,
+            state,
+        )

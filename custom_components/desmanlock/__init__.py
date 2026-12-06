@@ -67,7 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -
     config = {**entry.data, **entry.options}
     configured_lock_id = config[CONF_LOCK_ID]
     if not configured_lock_id:
-        raise ConfigEntryError("Desman Lock config entry has no lock ID")
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key="missing_lock_id")
     lock_id = str(configured_lock_id)
     api = DesmanLockApiClient(
         phone=config[CONF_PHONE],
@@ -198,8 +198,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
     async def add_digit_password(call: ServiceCall) -> dict[str, Any]:
         coordinator = _coordinator_from_call(hass, call)
         lock_id = _lock_id_from_call(coordinator, call)
-        result = await hass.async_add_executor_job(
-            coordinator.api.add_digit_password,
+        result = await coordinator.api.async_add_digit_password(
             lock_id,
             call.data["real_time_switch"],
             call.data["range_time"],
@@ -210,8 +209,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
 
     async def update_digit_password(call: ServiceCall) -> dict[str, Any]:
         coordinator = _coordinator_from_call(hass, call)
-        result = await hass.async_add_executor_job(
-            coordinator.api.update_digit_password,
+        result = await coordinator.api.async_update_digit_password(
             call.data["id"],
             call.data.get("remarks", ""),
             call.data["real_time_switch"],
@@ -296,14 +294,18 @@ def _coordinator_from_call(hass: HomeAssistant, call: ServiceCall) -> DesmanLock
     loaded_entries = [entry for entry in entries if entry.state is ConfigEntryState.LOADED]
     if not requested_lock_id and len(loaded_entries) > 1:
         available = ", ".join(str(entry.runtime_data.lock_id) for entry in loaded_entries)
-        raise HomeAssistantError(f"lock_id is required when multiple locks are configured (available: {available})")
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="lock_id_required",
+            translation_placeholders={"available": available},
+        )
     for entry in entries:
         if entry.state is not ConfigEntryState.LOADED:
             continue
         coordinator = entry.runtime_data
         if not requested_lock_id or str(coordinator.lock_id) == str(requested_lock_id):
             return coordinator
-    raise HomeAssistantError("No loaded Desman Lock config entry found")
+    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_loaded_entry")
 
 
 def _lock_id_from_call(coordinator: DesmanLockDataUpdateCoordinator, call: ServiceCall) -> str:

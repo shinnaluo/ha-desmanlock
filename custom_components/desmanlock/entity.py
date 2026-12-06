@@ -48,11 +48,6 @@ class DesmanLockEntity(CoordinatorEntity[DesmanLockDataUpdateCoordinator]):
         return self.coordinator.data.get("detail_config") or {}
 
     @property
-    def last_open_data(self) -> dict[str, Any]:
-        """Return latest open record."""
-        return self.coordinator.data.get("last_open") or {}
-
-    @property
     def device_info(self) -> DeviceInfo:
         """Return device info."""
         lock = self.lock_data

@@ -257,11 +257,17 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _select_lock(self, locks: list[dict[str, Any]]) -> dict[str, Any]:
-        """Select the configured lock."""
+        """Select the configured lock.
+
+        A lock that disappears from the account (unbound, moved to another
+        account) used to be reported as an empty dict, so every entity kept
+        showing the last known values forever. Failing the poll instead makes
+        the entities go unavailable and puts a clear reason in the log.
+        """
         for lock in locks:
             if str(lock.get("lockId")) == str(self.lock_id):
                 return lock
-        return {}
+        raise UpdateFailed(f"Desman lock {self.lock_id} is no longer bound to this account")
 
 
 def _merge_current_with_previous(
