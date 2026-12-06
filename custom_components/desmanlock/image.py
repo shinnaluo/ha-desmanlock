@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
+import time
 from typing import Any
 
 from homeassistant.components.image import ImageEntity, ImageEntityDescription
@@ -29,6 +30,11 @@ from .helpers import parse_log_datetime
 # image becomes available again.
 _PLACEHOLDER_PATH = Path(__file__).with_name("snapshot_unavailable.jpg")
 _PLACEHOLDER_CACHE: bytes | None = None
+
+# A placeholder may be cached only briefly: a transient cloud or network
+# failure must not pin the entity to "image unavailable" until the next alarm
+# record arrives, so the resolver retries after this window.
+_PLACEHOLDER_RETRY_SECONDS = 600
 
 
 def _placeholder_bytes() -> bytes | None:
@@ -93,6 +99,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
         self._attr_unique_id = entity_unique_id(self.lock_id, description.key)
         self._image_signature: tuple[str | None, str | None, str | None] | None = None
         self._image_bytes: bytes | None = None
+        self._placeholder_cached_at: float | None = None
         self._image_lock = asyncio.Lock()
         self._update_image_data()
 
@@ -133,11 +140,6 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
         return None
 
     @property
-    def image_last_updated(self) -> datetime | None:
-        """Return when the snapshot record changed."""
-        return self._attr_image_last_updated
-
-    @property
     def available(self) -> bool:
         """Return whether the snapshot can be resolved.
 
@@ -162,7 +164,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
 
     async def async_image(self) -> bytes | None:
         """Resolve and return the current snapshot bytes."""
-        if self._image_bytes is not None:
+        if self._image_bytes is not None and not self._placeholder_stale():
             return self._image_bytes
         picture_id = self.record_data.get("pic")
         iot_id = self.iot_id
@@ -171,7 +173,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
 
         signature = self._image_signature
         async with self._image_lock:
-            if self._image_bytes is not None:
+            if self._image_bytes is not None and not self._placeholder_stale():
                 return self._image_bytes
 
             last_error: DesmanLockApiError | None = None
@@ -193,6 +195,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
                     )
                     if signature == self._image_signature:
                         self._image_bytes = image_bytes
+                        self._placeholder_cached_at = None
                         self._attr_content_type = content_type
                     return image_bytes
                 except DesmanLockApiError as err:
@@ -207,13 +210,14 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
                 else:
                     if signature == self._image_signature:
                         self._image_bytes = image_bytes
+                        self._placeholder_cached_at = None
                         self._attr_content_type = content_type
                     return image_bytes
 
             # Do not surface a 500/broken image. Serve an explicit placeholder
-            # so the image proxy and image.snapshot keep working; it is cached
-            # under the same signature and will be replaced by the real image
-            # once the snapshot becomes available or the cloud recovers.
+            # so the image proxy and image.snapshot keep working. It is cached
+            # briefly (see _placeholder_stale) so a transient cloud failure does
+            # not hide the next real snapshot.
             fallback = _placeholder_bytes()
             if fallback is None:
                 raise HomeAssistantError(
@@ -224,7 +228,14 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
             self._attr_content_type = "image/jpeg"
             if signature == self._image_signature:
                 self._image_bytes = fallback
+                self._placeholder_cached_at = time.monotonic()
             return fallback
+
+    def _placeholder_stale(self) -> bool:
+        """Return whether a cached placeholder is due for another attempt."""
+        if self._placeholder_cached_at is None:
+            return False
+        return time.monotonic() - self._placeholder_cached_at >= _PLACEHOLDER_RETRY_SECONDS
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -244,6 +255,7 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
             return
         self._image_signature = signature
         self._image_bytes = None
+        self._placeholder_cached_at = None
         self._cached_image = None
         self._attr_image_last_updated = self._snapshot_last_updated(record.get("datetime"))
         self.async_update_token()

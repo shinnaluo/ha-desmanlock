@@ -242,6 +242,8 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             """Return the fresh value, the previous one, or an empty default."""
             result = results[index]
             if isinstance(result, BaseException):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
                 if not isinstance(result, DesmanLockApiError):
                     raise UpdateFailed(str(result)) from result
                 _LOGGER.debug("Failed to fetch %s: %s", previous_key, result)

@@ -136,9 +136,9 @@ class DesmanBluetoothLock:
                     name=f"Desman lock {lock_mac}",
                     disconnected_callback=self._disconnected,
                 )
-            except Exception:
+            except Exception as err:
                 _LOGGER.exception("Failed to connect to Desman lock %s", lock_mac)
-                raise
+                raise _error("ble_connect_failed", error=type(err).__name__) from err
             self._client = client
             _LOGGER.debug("Connected persistently to Desman lock %s", lock_mac)
 
@@ -366,7 +366,9 @@ class DesmanBluetoothLock:
                 _LOGGER.debug("Failed to disconnect Desman BLE client", exc_info=True)
             if isinstance(err, TimeoutError):
                 raise _error("ble_no_response") from err
-            raise
+            if isinstance(err, HomeAssistantError):
+                raise
+            raise _error("ble_transport_error", error=type(err).__name__) from err
         finally:
             try:
                 await client.stop_notify(NOTIFY_CHARACTERISTIC)

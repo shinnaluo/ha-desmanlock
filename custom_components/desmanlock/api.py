@@ -606,9 +606,14 @@ class DesmanLockApiClient:
                 f"Tencent thumbnail signing failed: "
                 f"{payload.get('message') or payload.get('msg') or payload.get('code')}"
             )
-        data = payload.get("data") or []
-        info = data[0].get("thumbnailURLInfoList", []) if data else []
-        urls = [item.get("thumbnailURL") for item in info if item.get("thumbnailURL")]
+        entries = payload.get("data")
+        first = entries[0] if isinstance(entries, list) and entries else None
+        info = first.get("thumbnailURLInfoList") if isinstance(first, dict) else None
+        urls = [
+            str(item["thumbnailURL"])
+            for item in (info if isinstance(info, list) else [])
+            if isinstance(item, dict) and item.get("thumbnailURL")
+        ]
         if not urls:
             raise DesmanLockApiError("No signed Tencent thumbnail URL returned")
 

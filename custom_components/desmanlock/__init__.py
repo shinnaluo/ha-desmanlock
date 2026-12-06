@@ -65,7 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DesmanLockConfigEntry) -
     """Set up Desman Lock from a config entry."""
     _async_setup_services(hass)
     config = {**entry.data, **entry.options}
-    configured_lock_id = config[CONF_LOCK_ID]
+    configured_lock_id = config.get(CONF_LOCK_ID)
     if not configured_lock_id:
         raise ConfigEntryError(translation_domain=DOMAIN, translation_key="missing_lock_id")
     lock_id = str(configured_lock_id)

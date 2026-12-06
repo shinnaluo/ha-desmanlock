@@ -32,12 +32,14 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
         translation_key="battery_percentage",
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.BATTERY,
-        value_fn=lambda coordinator: _first_value(
-            _detail_and_config(coordinator),
-            coordinator.data.get("detail", {}),
-            coordinator.data.get("lock", {}),
-            "batteryPercentage",
-            "batteryLevel",
+        value_fn=lambda coordinator: _as_percent(
+            _first_value(
+                _detail_and_config(coordinator),
+                coordinator.data.get("detail", {}),
+                coordinator.data.get("lock", {}),
+                "batteryPercentage",
+                "batteryLevel",
+            )
         ),
     ),
     DesmanSensorEntityDescription(
@@ -45,7 +47,7 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
         translation_key="small_battery_percentage",
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.BATTERY,
-        value_fn=lambda coordinator: _battery_curve_percentage(coordinator, "small"),
+        value_fn=lambda coordinator: _as_percent(_battery_curve_percentage(coordinator, "small")),
         exists_fn=lambda coordinator: _battery_curve_has_data(coordinator, "small"),
     ),
     DesmanSensorEntityDescription(
@@ -53,10 +55,12 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
         translation_key="cateye_battery_percentage",
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.BATTERY,
-        value_fn=lambda coordinator: _first_value(
-            _detail_and_config(coordinator),
-            coordinator.data.get("detail", {}),
-            "catBatteryPercentage",
+        value_fn=lambda coordinator: _as_percent(
+            _first_value(
+                _detail_and_config(coordinator),
+                coordinator.data.get("detail", {}),
+                "catBatteryPercentage",
+            )
         ),
         exists_fn=lambda coordinator: _has_any_value(
             _detail_and_config(coordinator),
@@ -264,6 +268,22 @@ def _detail_and_config(coordinator: DesmanLockDataUpdateCoordinator) -> dict[str
     """Return the lock detail object from the detail-and-config response."""
     data = coordinator.data.get("detail_config") or {}
     return data.get("lockDetailInfo") or data.get("lockDetail") or data
+
+
+def _as_percent(value: Any) -> float | int | None:
+    """Coerce a cloud battery value to a number.
+
+    Several app payloads return percentages as strings ("87"), and a battery
+    sensor must publish a number, otherwise long-term statistics reject it.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return value
+    try:
+        return float(str(value).strip().rstrip("%"))
+    except ValueError:
+        return None
 
 
 def _battery_curve_percentage(coordinator: DesmanLockDataUpdateCoordinator, battery_type: str) -> Any:

@@ -194,6 +194,12 @@
     "ble_no_response": {
       "message": "The lock did not answer the Bluetooth command. Wake its keypad and try again."
     },
+    "ble_connect_failed": {
+      "message": "The Bluetooth connection to the lock failed ({error}). Wake its keypad and try again."
+    },
+    "ble_transport_error": {
+      "message": "The Bluetooth exchange with the lock failed ({error}). Wake its keypad and try again."
+    },
     "missing_command": {
       "message": "The cloud response does not contain a command."
     },

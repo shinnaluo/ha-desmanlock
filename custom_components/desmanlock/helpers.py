@@ -155,6 +155,10 @@ def resolve_lock_state(
         elapsed = (now - last_unlock_at).total_seconds()
         if elapsed < unlock_hold_seconds:
             return False, "unlock_in_progress"
-        if cloud is False:
+        # The local window only covers the unlock this integration issued. A
+        # cloud record that is still inside its own window is newer evidence
+        # (someone else just opened the door), so it must win instead of being
+        # overridden with "locked".
+        if cloud is False and source != "cloud_unlock_recent":
             return True, "auto_lock_timeout"
     return cloud, source

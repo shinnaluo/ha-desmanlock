@@ -32,8 +32,6 @@ APP_VERSION = "6.14.0"
 APP_VERSION_CODE = "20828"
 USER_AGENT = f"desmanlock/{APP_VERSION}"
 
-ATTR_LOCK_ID = "lock_id"
-
 # Alibaba Cloud API Gateway credentials compiled into the DesMan Android app.
 # They are an app-level (not per-user) credential required by the LinkVisual
 # snapshot endpoint and cannot be rotated from this integration, so they are

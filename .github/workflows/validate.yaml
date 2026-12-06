@@ -27,6 +27,9 @@ jobs:
       - name: Ruff
         run: ruff check custom_components
 
+      - name: Ruff format
+        run: ruff format --check custom_components
+
       - name: Byte-compile every module
         run: python -m compileall -q custom_components
 
@@ -82,6 +85,29 @@ jobs:
           for name in ("config", "options", "entity", "services"):
               if name not in strings:
                   errors.append(f"strings.json: missing section {name}")
+
+          # Key symmetry is not enough: the {placeholders} inside a message must
+          # match too, otherwise the UI shows a literal "{reason}" (or raises
+          # because a placeholder was never supplied).
+          def placeholders(node, prefix=""):
+              out = {}
+              if isinstance(node, dict):
+                  for key, value in node.items():
+                      path = f"{prefix}/{key}"
+                      if isinstance(value, dict) and isinstance(value.get("message"), str):
+                          out[path] = sorted(re.findall(r"\{(\w+)\}", value["message"]))
+                      else:
+                          out |= placeholders(value, path)
+              return out
+
+          source_placeholders = placeholders(strings.get("exceptions", {}))
+          translated_placeholders = placeholders(translated.get("exceptions", {}))
+          for key, names in source_placeholders.items():
+              if translated_placeholders.get(key) != names:
+                  errors.append(
+                      f"zh-Hans.json: {key} placeholders "
+                      f"{translated_placeholders.get(key)} != {names}"
+                  )
 
           if hacs.get("name") != manifest.get("name"):
               errors.append("hacs.json: name does not match manifest.json")
