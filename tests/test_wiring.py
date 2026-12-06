@@ -49,6 +49,18 @@ def test_event_entity_keeps_home_assistant_restore_support():
     assert "class DesmanLockUnlockEvent(DesmanLockEntity, EventEntity):" in source
 
 
+def test_minimum_home_assistant_matches_the_newest_api_in_use():
+    # OptionsFlowWithReload only exists since HA 2025.8. Claiming an older floor
+    # in hacs.json lets HACS install the integration on a core that cannot even
+    # import config_flow ("cannot import name OptionsFlowWithReload").
+    hacs = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
+    floor = tuple(int(part) for part in hacs["homeassistant"].split("."))
+    config_flow = (COMPONENT / "config_flow.py").read_text(encoding="utf-8")
+
+    if "OptionsFlowWithReload" in config_flow:
+        assert floor >= (2025, 8)
+
+
 def test_diagnostics_redacts_credentials():
     assert const.CONF_PHONE in TO_REDACT
     assert "password" in TO_REDACT

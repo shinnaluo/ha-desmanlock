@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/shinnaluo/ha-desmanlock/issues",
   "loggers": ["custom_components.desmanlock"],
   "requirements": ["bleak-retry-connector>=3.6.0"],
-  "version": "0.6.4"
+  "version": "0.6.5"
 }
