@@ -168,7 +168,13 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             previous_data = self.data or {}
             locks = await self.api.async_lock_list()
-            locks = locks or previous_data.get("locks") or []
+            if not locks:
+                # An empty list is a real answer, not a failure: a failing
+                # request raises above and never reaches this line. Falling
+                # back to the previous list (the old behaviour) meant that
+                # unbinding the only lock left every entity showing the last
+                # values it saw, forever, with nothing in the log.
+                raise UpdateFailed(f"Desman account no longer reports lock {self.lock_id}")
             selected_lock = _merge_current_with_previous(
                 self._select_lock(locks),
                 previous_data.get("lock") or {},
@@ -283,12 +289,14 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Fall back to the legacy page size when the larger page keeps failing.
 
         The app asks the log endpoint for 20 records per page; older firmware
-        may reject that parameter. Two consecutive failures are treated as
-        "this lock does not accept the bigger page" instead of a transient
-        network error, so a single flaky poll does not permanently shrink the
-        window used for unlock events.
+        may reject that parameter. Only a poll where *all three* log calls fail
+        counts as evidence: the page size is shared by them, so a firmware that
+        refuses it refuses it three times. One flaky endpoint (or a single bad
+        gateway response) must not shrink the window used for unlock events,
+        because the fall back is one-way. Two such polls in a row are treated as
+        "this lock does not accept the bigger page".
         """
-        failed = any(isinstance(result, DesmanLockApiError) for result in results)
+        failed = bool(results) and all(isinstance(result, DesmanLockApiError) for result in results)
         if not failed:
             self._record_failures = 0
             return
