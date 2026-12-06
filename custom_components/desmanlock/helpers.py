@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -9,6 +10,12 @@ from .const import LOG_TYPE_OPEN_DOOR
 
 AUTO_LOCK_TEXT = "自动上锁"
 DOORBELL_RING_TEXT = "按响了门铃"
+
+# The cloud log content is Chinese regardless of the Home Assistant language,
+# e.g. "【聪】使用指纹 右手食指开锁". The finger fragment is kept verbatim so
+# automations can match the text the user sees in the Desman app.
+_FINGER_RE = re.compile(r"(左手|右手)?\s*(拇指|食指|中指|无名指|小指)")
+_HAND_MAP = {"左手": "left", "右手": "right"}
 
 
 def extract_open_user(content: str | None) -> str | None:
@@ -25,6 +32,47 @@ def extract_open_user(content: str | None) -> str | None:
 def latest_open_user(records: list[dict] | None) -> str | None:
     """Return the latest opener by scanning open-door records newest-first."""
     return latest_open_user_record(records).get("user")
+
+
+def extract_open_finger(content: str | None) -> tuple[str | None, str | None]:
+    """Return ``(finger text, hand)`` parsed from the cloud log content.
+
+    ``finger text`` is the fragment exactly as the app shows it ("右手食指"),
+    ``hand`` is ``"left"``/``"right"`` or ``None`` when the log omits it.
+    """
+    if not content:
+        return None, None
+    match = _FINGER_RE.search(str(content))
+    if not match:
+        return None, None
+    hand = _HAND_MAP.get(match.group(1) or "")
+    return match.group(0).strip(), hand
+
+
+def unlock_event_key(record: dict[str, Any]) -> str:
+    """Return the de-duplication key for one unlock record.
+
+    The cloud log only has minute precision, so two unlocks by the same person
+    with the same method inside one minute collapse into one key. That is the
+    same limitation the Desman app has.
+    """
+    return f"{record.get('datetime') or ''}|{record.get('content') or ''}"
+
+
+def unlock_event_payload(record: dict[str, Any]) -> dict[str, Any]:
+    """Build the bus event payload for a newly observed unlock."""
+    content = str(record.get("content") or "")
+    finger, hand = extract_open_finger(content)
+    return {
+        "person": extract_open_user(content),
+        "finger": finger,
+        "hand": hand,
+        "method": record.get("logType"),
+        "date": record.get("logDate"),
+        "time": record.get("logTime"),
+        "datetime": record.get("datetime"),
+        "content": content,
+    }
 
 
 def latest_open_time_record(records: list[dict] | None) -> dict[str, Any]:

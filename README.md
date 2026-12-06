@@ -15,6 +15,7 @@
 | 传感器 | 大电池电量、小电池电量、猫眼电量、电池状态、最近开门用户、开门方式、开门时间、开门日志、告警日志、操作日志、网络信号 |
 | 诊断传感器 | Wi-Fi、网络模式、软件版本、指纹、人脸及门铃音量等信息 |
 | 图像 | 安防抓拍 |
+| 事件 | 开锁事件（每次开锁触发一次，属性含开锁人、指纹、方式、时间） |
 
 部分实体是否有值取决于门锁型号、硬件能力和云端返回的数据。
 
@@ -52,7 +53,10 @@
 | 蓝牙报错本地化（v0.5.3） | 连接失败与蓝牙交互失败改为中文提示（新增 2 条 `exceptions`），界面不再显示 `Unknown error`。 |
 | CI 加严（v0.5.3） | `Validate` 工作流新增 `ruff format --check`，并校验 `exceptions` 里 `{占位符}` 在中英两份文件中完全一致；`manifest.json` 缺 `lock_id` 的异常也从 `KeyError` 改为可读的集成错误。 |
 | 报错与并发细节（v0.5.4） | 服务里指定的 `lock_id` 未加载时提示「没有与该 lock_id 匹配的已加载条目」，不再笼统说「没有已加载的配置」；并发请求同时遇到会话过期时，不再误删其他线程刚刷新的 token，避免多余登录触发云端多设备限制。 |
-| 版本号 | `0.5.4`。 |
+| 开锁事件（v0.6.0） | 新增 `event.desmanlock_<锁ID>_unlock` 与总线事件 `desmanlock_unlock`：每次观察到新的开锁记录触发一次，属性/事件数据含 `person`（开锁人）、`finger`（指纹，如「右手食指」）、`hand`（`left`/`right`）、`method`（开锁方式）、`date`、`time`、`content`（原始文案）。首次轮询只建立基线，重启不会把上一条旧记录当成新开锁重放；「自动上锁」「按门铃」不算开锁。 |
+| 开锁记录翻页加大（v0.6.0） | 开锁/告警/操作三类日志的 `pageSize` 从 5 提到 20（App 同款），一分钟内多人开锁不再因页太小漏记录；若某型号固件拒绝大分页，连续两次失败后自动回落到 5 并在日志提示。 |
+| 轮询下限收紧（v0.6.0） | 刷新间隔范围改为 15–3600 秒（原来下限 1 秒）。每次刷新是 5 个请求，间隔过短只会被云端限流，不会让开锁事件更快出现。 |
+| 版本号 | `0.6.0`。 |
 
 **升级后需要改自动化**：原来调用 `lock.unlock` 的地方改为 `button.press`；原来读取 `lock.xxx` 状态的地方改为读取二元传感器。
 
@@ -68,6 +72,68 @@ entity_id: binary_sensor.desmanlock_123456_lock_state
 state: "on"
 ```
 
+## 按「谁开的门」做自动化
+
+云端日志里带开锁人和指纹，v0.6.0 起每次观察到新的开锁记录都会触发一次事件，可以直接当自动化触发器，不用再等传感器状态变化。
+
+事件数据（总线事件 `desmanlock_unlock`，实体 `event.desmanlock_<锁ID>_unlock` 的属性同名）：
+
+```json
+{
+  "lock_id": "123456",
+  "lock_name": "入户门",
+  "person": "聪",
+  "finger": "右手食指",
+  "hand": "right",
+  "method": "指纹开门",
+  "date": "2026-12-06",
+  "time": "18:14",
+  "datetime": "2026-12-06 18:14",
+  "content": "【聪】使用指纹 右手食指开锁"
+}
+```
+
+最省事的写法是事件实体，可视化编辑器里就能选：**触发器 → 「事件收到 (Event received)」→ 目标选 `event.desmanlock_xxx_unlock` → 事件类型 `unlock`**。
+
+```yaml
+alias: 家人开锁回家
+triggers:
+  - trigger: event.received
+    target:
+      entity_id: event.desmanlock_123456_unlock
+    options:
+      event_type: [unlock]
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.attributes.person == '聪' }}"
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: light.keting
+mode: queued
+```
+
+也可以用总线事件（数据在 `trigger.event.data` 里）：
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: desmanlock_unlock
+    event_data:
+      person: 妈妈
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      message: "妈妈用{{ trigger.event.data.method }}开门了（{{ trigger.event.data.time }}）"
+```
+
+需要注意的几点：
+
+- **延迟取决于刷新间隔**，默认 300 秒，最坏延迟就是 5 分钟。想更快到「设置 → 设备与服务 → 德曼锁 → 配置」把间隔调到 60–120 秒，代价是云端请求变多，别低于 15 秒。
+- **记录只有分钟精度**：同一个人、同一种方式在同一分钟内开两次门，只会算一次，这一点和官方 App 一致。
+- 首次加载（含 HA 重启）只记录基线不触发事件，避免重启后把几小时前的旧记录当成新开锁。
+- 「自动上锁」「按响了门铃」不是开锁，不会触发事件。
+
 ## 本仓库地址与更新检测
 
 本仓库是 [chliny/ha-desmanlock](https://github.com/chliny/ha-desmanlock) 的个人 Fork，仓库地址为 `https://github.com/shinnaluo/ha-desmanlock`。以下链接均已指向本项目：
@@ -82,7 +148,7 @@ state: "on"
 > [!IMPORTANT]
 > 如果之前在 HACS 里添加的是上游 `chliny/ha-desmanlock`，请先到 **HACS → 右上角菜单 → 自定义存储库** 删除该条目，再重新添加 `https://github.com/shinnaluo/ha-desmanlock`（类别选「集成」）。否则 HACS 会继续去上游检查更新，把旧的 `lock` 实体装回来。
 
-本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.5.4` 已发布。
+本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.6.0` 已发布。
 
 > [!NOTE]
 > GitHub 对 Fork 仓库默认可能禁用 Actions。若打标签后没有自动生成 Release，到 **Actions** 页面启用一次即可；HACS 的更新检测本身不依赖该工作流。
@@ -160,7 +226,7 @@ state: "on"
 - 提示**「云端拒绝了本次请求」**（v0.5.0 起）：云端收到了请求但拒绝执行，通常是限流、风控或服务端异常，**不是密码问题**。日志里会打出 `code` 与原文，隔几分钟重试；连续出现请附日志提 issue。
 - 提示**「需要重新认证」**（v0.5.0 起）：到集成卡片点「重新认证」，只填密码即可；表单验证通过后会写回配置条目并自动重载，无需删除集成。
 - 提示**「无法连接德施曼云端」**：这才是真正的网络问题。检查 HA 容器能否解析并访问 `nyuwa.dsmxp.com`（Docker 版可用 `docker exec <容器名> curl -I https://nyuwa.dsmxp.com/` 测试）、DNS、代理和防火墙。
-- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.5.4`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」。
+- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.6.0`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」，且实体里有一个 `event.desmanlock_*_unlock` 开锁事件。
 - 实体暂时不可用时，检查 Home Assistant 是否可以访问 `nyuwa.dsmxp.com`。
 - 如需提交问题，请附上 Home Assistant 版本、集成版本、门锁型号和已脱敏的相关日志。请勿公开账号、密码、动态密码、数字密码、Token 或门锁 ID。
 

@@ -19,16 +19,22 @@ from .bluetooth import DesmanBluetoothLock
 from .const import (
     DEFAULT_UNLOCK_HOLD_SECONDS,
     DOMAIN,
+    EVENT_UNLOCK,
     LOG_TYPE_ACTION,
     LOG_TYPE_ALARM,
     LOG_TYPE_OPEN_DOOR,
+    RECORD_PAGE_SIZE,
+    RECORD_PAGE_SIZE_FALLBACK,
 )
 from .exceptions import DesmanLockAuthError
 from .helpers import (
     AUTO_LOCK_TEXT,
     latest_open_time_record,
+    latest_open_user_record,
     parse_log_datetime,
     resolve_lock_state,
+    unlock_event_key,
+    unlock_event_payload,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +65,14 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_unlock_at: datetime | None = None
         self._unlock_hold_cancel: Callable[[], None] | None = None
         self._log_hold_cancel: Callable[[], None] | None = None
+        # De-duplication key of the newest unlock record already reported.
+        # ``None`` means "no baseline yet": the first successful poll only
+        # records the key, so restarting Home Assistant does not replay the
+        # last unlock of yesterday as if it just happened.
+        self._last_unlock_key: str | None = None
+        self._last_unlock_time: datetime | None = None
+        self._record_page_size = RECORD_PAGE_SIZE
+        self._record_failures = 0
 
     @property
     def lock_state(self) -> tuple[bool | None, str]:
@@ -205,6 +219,7 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "last_alarm_snapshot": last_alarm_snapshot,
             }
             self._schedule_log_hold_expiry(open_records)
+            self._async_dispatch_unlock(open_records, selected_lock.get("lockName"))
             return result
         except DesmanLockAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
@@ -226,17 +241,20 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         of failing the whole poll, but an expired session still has to abort
         so Home Assistant can start the re-authentication flow.
         """
+        page_size = self._record_page_size
         results = await asyncio.gather(
             self.api.async_lock_detail_and_config(lock_id),
             self.api.async_lock_battery_curve(lock_id),
-            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_OPEN_DOOR),
-            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ALARM),
-            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ACTION),
+            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_OPEN_DOOR, page_size=page_size),
+            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ALARM, page_size=page_size),
+            self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ACTION, page_size=page_size),
             return_exceptions=True,
         )
         for result in results:
             if isinstance(result, DesmanLockAuthError):
                 raise result
+
+        self._track_record_failures(results[2:])
 
         def pick(index: int, previous_key: str, empty: Any) -> Any:
             """Return the fresh value, the previous one, or an empty default."""
@@ -257,6 +275,63 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             pick(3, "alarm_records", []),
             pick(4, "action_records", []),
         )
+
+    def _track_record_failures(self, results: list[Any]) -> None:
+        """Fall back to the legacy page size when the larger page keeps failing.
+
+        The app asks the log endpoint for 20 records per page; older firmware
+        may reject that parameter. Two consecutive failures are treated as
+        "this lock does not accept the bigger page" instead of a transient
+        network error, so a single flaky poll does not permanently shrink the
+        window used for unlock events.
+        """
+        failed = any(isinstance(result, DesmanLockApiError) for result in results)
+        if not failed:
+            self._record_failures = 0
+            return
+        self._record_failures += 1
+        if self._record_failures < 2 or self._record_page_size <= RECORD_PAGE_SIZE_FALLBACK:
+            return
+        _LOGGER.warning(
+            "Lock %s rejected the %d-record log page twice, falling back to %d",
+            self.lock_id,
+            self._record_page_size,
+            RECORD_PAGE_SIZE_FALLBACK,
+        )
+        self._record_page_size = RECORD_PAGE_SIZE_FALLBACK
+        self._record_failures = 0
+
+    @callback
+    def _async_dispatch_unlock(self, records: list[dict[str, Any]] | None, lock_name: str | None) -> None:
+        """Fire the unlock event when a new unlock record shows up in the log.
+
+        Only records that name an opener count: an ``自动上锁`` entry is a
+        state change, not somebody opening the door, and the doorbell ring is
+        not an unlock either.
+        """
+        record = latest_open_user_record(records)
+        if not record:
+            return
+        key = unlock_event_key(record)
+        if key == self._last_unlock_key:
+            return
+        logged_at = parse_log_datetime(record.get("datetime"))
+        # A page shift can make a record that is older than the baseline the
+        # "newest" one in the response. Never report it as a new unlock.
+        if self._last_unlock_time is not None and logged_at is not None and logged_at < self._last_unlock_time:
+            return
+        previous = self._last_unlock_key
+        self._last_unlock_key = key
+        if logged_at is not None:
+            self._last_unlock_time = logged_at
+        # The first poll after startup only establishes the baseline, so a
+        # restart never replays the last stored unlock as a fresh event.
+        if previous is None:
+            return
+        payload = unlock_event_payload(record)
+        payload["lock_id"] = self.lock_id
+        payload["lock_name"] = lock_name
+        self.hass.bus.async_fire(EVENT_UNLOCK, payload)
 
     def _select_lock(self, locks: list[dict[str, Any]]) -> dict[str, Any]:
         """Select the configured lock.

@@ -27,6 +27,8 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_UNLOCK_HOLD_SECONDS,
     DOMAIN,
+    MAX_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
 )
 
 
@@ -230,8 +232,12 @@ def _password_selector() -> selector.TextSelector:
 
 
 def _scan_interval_validator() -> vol.All:
-    """Return scan interval validator."""
-    return vol.All(vol.Coerce(int), vol.Range(min=1))
+    """Return scan interval validator.
+
+    Every poll costs five cloud requests, so an interval below the minimum gets
+    the account rate limited instead of producing fresher unlock events.
+    """
+    return vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL))
 
 
 def _unlock_hold_validator() -> vol.All:

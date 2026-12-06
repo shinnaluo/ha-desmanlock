@@ -10,12 +10,29 @@ CONF_REGION_ID = "region_id"
 
 DEFAULT_REGION_ID = "1"
 DEFAULT_SCAN_INTERVAL = 300
+# The cloud is rate limited per app account, so a very short interval mostly
+# produces failed polls. 15 s is fast enough for automations that key on an
+# unlock without hammering the API.
+MIN_SCAN_INTERVAL = 15
+MAX_SCAN_INTERVAL = 3600
+
+# Event fired on the Home Assistant bus for every newly observed unlock, so
+# automations can trigger on "who opened the door" instead of polling a sensor.
+EVENT_UNLOCK = "desmanlock_unlock"
+UNLOCK_EVENT_TYPE = "unlock"
+
+# The Desman app pages the log list 20 records per page. Older versions of this
+# integration requested 5, which silently dropped unlocks when several people
+# opened the door within the same minute.
+RECORD_PAGE_SIZE = 20
+# Fallback page size for a lock whose firmware rejects the larger page.
+RECORD_PAGE_SIZE_FALLBACK = 5
 
 # The experimental LinkVisual camera platform (removed in v0.5.0) is not
 # registered: previewing a stream wakes the peephole camera and creates cloud
 # stream sessions, and the module depended on a private HA constant. The
 # snapshot image platform above covers the alarm pictures instead.
-PLATFORMS = ["binary_sensor", "button", "image", "sensor"]
+PLATFORMS = ["binary_sensor", "button", "event", "image", "sensor"]
 
 # The cloud exposes no real-time bolt/door state. A successful unlock is shown
 # immediately and is assumed to auto-lock again after this many seconds unless

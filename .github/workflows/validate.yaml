@@ -112,6 +112,18 @@ jobs:
           if hacs.get("name") != manifest.get("name"):
               errors.append("hacs.json: name does not match manifest.json")
 
+          # A platform listed in PLATFORMS without a module (or the reverse: a
+          # module nobody forwards to) silently loses entities, which is hard to
+          # spot in review.
+          const_src = (component / "const.py").read_text(encoding="utf-8")
+          match = re.search(r"PLATFORMS = \[(.*?)\]", const_src, re.S)
+          if not match:
+              errors.append("const.py: PLATFORMS not found")
+          else:
+              for platform in re.findall(r'"(\w+)"', match.group(1)):
+                  if not (component / f"{platform}.py").is_file():
+                      errors.append(f"const.py: {platform} listed in PLATFORMS without {platform}.py")
+
           for error in errors:
               print(f"::error::{error}")
           sys.exit(1 if errors else 0)
