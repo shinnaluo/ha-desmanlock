@@ -76,6 +76,10 @@ async def async_setup_entry(
                 entity_id,
                 new_unique_id=new_unique_id,
             )
+    # Warm the placeholder cache from the executor: reading the bundled JPEG
+    # inside async_image would be a blocking open() in the event loop, which
+    # Home Assistant flags as a quality issue.
+    await hass.async_add_executor_job(_placeholder_bytes)
     async_add_entities(DesmanLockSnapshotImage(hass, coordinator, description) for description in IMAGES)
 
 
