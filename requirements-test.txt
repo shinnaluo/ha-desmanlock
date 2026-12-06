@@ -1,0 +1,9 @@
+# Test dependencies. The tests import the integration package, which imports
+# Home Assistant itself, so a CI run installs HA here.
+#
+# homeassistant is pinned so a new HA release cannot turn the test job red on
+# its own; bump it together with the version validated locally. The committed
+# `bleak-retry-connector` floor mirrors manifest.json (it pulls `bleak`).
+homeassistant==2026.2.3
+bleak-retry-connector>=3.6.0
+pytest>=8.0

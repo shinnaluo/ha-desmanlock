@@ -373,6 +373,30 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if logged_at is not None and (self._last_unlock_time is None or logged_at > self._last_unlock_time):
                 self._last_unlock_time = logged_at
 
+    def diagnostics_summary(self) -> dict[str, Any]:
+        """Return the poll state shown in the diagnostics download.
+
+        Only counters and timestamps: the payload itself is dumped next to this
+        block by ``diagnostics.py``, which redacts it first.
+        """
+        data = self.data or {}
+        return {
+            "lock_id": self.lock_id,
+            "scan_interval_seconds": (
+                int(self.update_interval.total_seconds()) if self.update_interval is not None else None
+            ),
+            "unlock_hold_seconds": self.unlock_hold_seconds,
+            "record_page_size": self._record_page_size,
+            "record_request_failures": self._record_failures,
+            "unlock_poll_primed": self._unlock_primed,
+            "seen_unlock_keys": len(self._seen_unlock_keys),
+            "last_unlock_at": self.last_unlock_at.isoformat() if self.last_unlock_at else None,
+            "last_cloud_unlock": self._last_unlock_time.isoformat() if self._last_unlock_time else None,
+            "record_counts": {
+                key: _count_details(data.get(key)) for key in ("records", "alarm_records", "action_records")
+            },
+        }
+
     def _select_lock(self, locks: list[dict[str, Any]]) -> dict[str, Any]:
         """Select the configured lock.
 
@@ -385,6 +409,19 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if str(lock.get("lockId")) == str(self.lock_id):
                 return lock
         raise UpdateFailed(f"Desman lock {self.lock_id} is no longer bound to this account")
+
+
+def _count_details(records: Any) -> int:
+    """Count log details across the day groups of one record list."""
+    if not isinstance(records, list):
+        return 0
+    total = 0
+    for day in records:
+        if isinstance(day, dict):
+            details = day.get("logDetails")
+            if isinstance(details, list):
+                total += len(details)
+    return total
 
 
 def _merge_current_with_previous(

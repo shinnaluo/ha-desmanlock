@@ -7,5 +7,4 @@ bak/
 .desmanlock-token.json
 *.log
 scripts/
-tests/
 .ruff_cache/

@@ -67,6 +67,16 @@ class DesmanBluetoothLock:
         self._detail = detail
         self._detail_config = detail_config
 
+    def diagnostics(self) -> dict[str, Any]:
+        """Return BLE state for the diagnostics download (no MAC address)."""
+        client = self._client
+        return {
+            "client_connected": bool(client is not None and client.is_connected),
+            "has_lock_data": bool(self._lock),
+            "has_detail": bool(self._detail),
+            "cipher_state_ready": self._id2_cipher_state,
+        }
+
     async def async_close(self) -> None:
         """Close the persistent Bluetooth connection."""
         client, self._client = self._client, None

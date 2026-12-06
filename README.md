@@ -63,7 +63,10 @@
 | 翻译精简（v0.6.2） | 删掉 `entity.event.unlock.state_attributes` 八条翻译。HA 只翻译实体的 `name`/单位，属性名不经过翻译表，这八条从未生效，删掉后中英两份文件仍完全对称。 |
 | 门锁被解绑后不再装死（v0.6.3） | 云端返回空门锁列表时，以前会退回上一次的缓存列表继续显示，等于门锁解绑或转移到别的账号后，所有实体还挂着最后一批数据、日志里也没有提示。现在空列表直接判定为轮询失败，实体变「不可用」并留下明确原因（请求出错本来就会先抛出，不会走到这一步）。 |
 | 分页降级更保守（v0.6.3） | 20 条/页降级到 5 条/页的判断，从「三个日志接口任一失败」改为「三个同时失败」，且降级是单向的。一个接口偶发抖动不再永久缩小开锁记录的观察窗口；只有固件真的拒绝 `pageSize`（三个接口都会拒）才会降级。 |
-| 版本号 | `0.6.3`。 |
+| 诊断下载（v0.6.4） | 集成详情页的「下载诊断信息」现在可用：输出配置条目（手机号、密码、token 已脱敏）、轮询摘要（间隔、分页大小、失败次数、已记录的开锁事件数、最近开锁时间、三类日志条数）、蓝牙连接状态和一份脱敏后的云端数据。反馈问题不必再贴账号信息。 |
+| 事件状态恢复（v0.6.4） | 确认 `event` 实体的「上一次开锁」在 HA 重启后会自动恢复（`EventEntity` 继承 `RestoreEntity` 并实现 `extra_restore_state_data`，恢复走 HA 内部流程），重启后属性里仍是上一条开锁记录，不会变成空白；并加了测试锁住这条继承关系。 |
+| 测试进仓（v0.6.4） | `tests/` 进入仓库，`Validate` 新增独立的 `pytest` 作业（Python 3.13 + 固定版本 HA），覆盖状态推断（保持窗口、时钟偏移、无时间戳、自动上锁）、开锁记录解析与事件负载、翻译文件中英对称与占位符一致、服务字段三方一致、`PLATFORMS` 模块齐全、诊断脱敏集合。 |
+| 版本号 | `0.6.4`。 |
 
 **升级后需要改自动化**：原来调用 `lock.unlock` 的地方改为 `button.press`；原来读取 `lock.xxx` 状态的地方改为读取二元传感器。
 
@@ -233,9 +236,15 @@ actions:
 - 提示**「云端拒绝了本次请求」**（v0.5.0 起）：云端收到了请求但拒绝执行，通常是限流、风控或服务端异常，**不是密码问题**。日志里会打出 `code` 与原文，隔几分钟重试；连续出现请附日志提 issue。
 - 提示**「需要重新认证」**（v0.5.0 起）：到集成卡片点「重新认证」，只填密码即可；表单验证通过后会写回配置条目并自动重载，无需删除集成。
 - 提示**「无法连接德施曼云端」**：这才是真正的网络问题。检查 HA 容器能否解析并访问 `nyuwa.dsmxp.com`（Docker 版可用 `docker exec <容器名> curl -I https://nyuwa.dsmxp.com/` 测试）、DNS、代理和防火墙。
-- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.6.3`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」，且实体里有一个 `event.desmanlock_*_unlock` 开锁事件。
+- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.6.4`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」，且实体里有一个 `event.desmanlock_*_unlock` 开锁事件。
 - 实体暂时不可用时，检查 Home Assistant 是否可以访问 `nyuwa.dsmxp.com`。
-- 如需提交问题，请附上 Home Assistant 版本、集成版本、门锁型号和已脱敏的相关日志。请勿公开账号、密码、动态密码、数字密码、Token 或门锁 ID。
+- 如需提交问题，请附上 Home Assistant 版本、集成版本、门锁型号、诊断信息（见下）和已脱敏的相关日志。请勿公开账号、密码、动态密码、数字密码、Token 或门锁 ID。
+
+### 下载诊断信息
+
+反馈问题前先在这里取一份：**设置 → 设备与服务 → 德施曼智能锁 → 集成条目右侧「⋮」→ 下载诊断信息**。
+
+文件包含配置条目（手机号、密码、token 已脱敏）、轮询摘要（刷新间隔、日志分页大小、降级失败次数、已记录的开锁事件数、最近一次云端开锁与本地开锁时间、三类日志的条数）、蓝牙连接状态，以及一份脱敏后的云端数据。开锁记录里的开锁人姓名属于你账号内的数据，分享前请自行再核一遍。
 
 ### 开启 Debug 日志
 
@@ -262,7 +271,15 @@ ruff format --check custom_components
 python -m compileall -q custom_components
 ```
 
-- `Validate` 工作流会跑 ruff、字节码编译，并检查 `manifest.json` 版本是否为 semver、`strings.json` 与 `translations/zh-Hans.json` 的键是否完全对称、`hacs.json` 与 `manifest.json` 名称是否一致。
+测试（需要 Python 3.13，Home Assistant 2026.x 的下限）：
+
+```bash
+python -m pip install -r requirements-test.txt
+python -m pytest -q tests
+```
+
+- `Validate` 工作流会跑 ruff、字节码编译、`pytest tests`，并检查 `manifest.json` 版本是否为 semver、`strings.json` 与 `translations/zh-Hans.json` 的键是否完全对称、`hacs.json` 与 `manifest.json` 名称是否一致。
+- `tests/` 覆盖不依赖运行中 HA 的部分：状态推断（保持窗口、时钟偏移、无时间戳、自动上锁）、开锁记录解析与事件负载、翻译文件对称性与占位符、服务字段三方一致、`PLATFORMS` 模块齐全、诊断脱敏集合。`requirements-test.txt` 里固定了 HA 版本，升级 HA 时才需要动它。
 - 发版只需两步：把 `manifest.json` 的 `version` 改成新的 `X.Y.Z`，推一个同名的 `vX.Y.Z` 标签。标签会触发 `Release` 工作流，自动打包 `custom_components/desmanlock` 为 `desmanlock.zip` 并挂到 Release 上。
 - `hacs.json` 里的 `homeassistant` 是最低支持的 HA 版本，和集成版本号无关，只在需要抬高门槛时才改。
 - 修改文案时请同时更新 `strings.json`（英文源）与 `translations/zh-Hans.json`，否则 CI 会失败；服务名与字段说明也写在这两个文件里，`services.yaml` 只保留 selector。
