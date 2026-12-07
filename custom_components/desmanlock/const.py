@@ -34,6 +34,13 @@ RECORD_PAGE_SIZE = 20
 # Fallback page size for a lock whose firmware rejects the larger page.
 RECORD_PAGE_SIZE_FALLBACK = 5
 
+# The battery curve is a history chart: it moves on the order of hours, while a
+# poll is minutes. Asking for it every poll spent one of seven requests on data
+# that had not changed. Fetch it every N polls (12 x 300 s = 1 h at the default
+# interval) and keep the previous answer in between; a failed fetch still keeps
+# whatever we had.
+BATTERY_CURVE_POLL_INTERVAL = 12
+
 # The experimental LinkVisual camera platform (removed in v0.5.0) is not
 # registered: previewing a stream wakes the peephole camera and creates cloud
 # stream sessions, and the module depended on a private HA constant. The

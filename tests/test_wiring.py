@@ -157,6 +157,21 @@ def test_coordinator_does_not_republish_unchanged_data():
     assert "always_update=False" in source
 
 
+def test_battery_curve_is_not_fetched_on_every_poll():
+    # The curve is a history chart that moves on the order of hours while the
+    # poll runs every few minutes; asking for it every time spent one of seven
+    # requests on an answer that had not changed.
+    assert const.BATTERY_CURVE_POLL_INTERVAL == 12
+
+    source = (COMPONENT / "coordinator.py").read_text(encoding="utf-8")
+    assert "battery_due = self._polls_since_battery_curve >= BATTERY_CURVE_POLL_INTERVAL" in source
+    assert 'asyncio.sleep(0, result=previous_data.get("battery_curve") or {})' in source
+    assert "self._polls_since_battery_curve += 1" in source
+    # No cached curve yet (first poll, or the previous fetch failed): refetch
+    # instead of leaving the battery sensors empty for a whole cycle.
+    assert 'or not (\n            previous_data.get("battery_curve") or {}\n        )' in source
+
+
 def test_lock_services_accept_a_device_target():
     # A target picker in the UI only appears when services.yaml declares it, and
     # Home Assistant merges the selection into call.data as device_id, so the

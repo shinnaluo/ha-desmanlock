@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from .api import DesmanLockApiClient, DesmanLockApiError
 from .bluetooth import DesmanBluetoothLock
 from .const import (
+    BATTERY_CURVE_POLL_INTERVAL,
     DEFAULT_UNLOCK_HOLD_SECONDS,
     DOMAIN,
     EVENT_UNLOCK,
@@ -86,6 +87,9 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_unlock_time: datetime | None = None
         self._record_page_size = RECORD_PAGE_SIZE
         self._record_failures = 0
+        # Polls since the battery curve was last fetched. Starts at the
+        # interval so the very first poll always fetches it.
+        self._polls_since_battery_curve = BATTERY_CURVE_POLL_INTERVAL
 
     @property
     def lock_state(self) -> tuple[bool | None, str]:
@@ -271,9 +275,19 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         so Home Assistant can start the re-authentication flow.
         """
         page_size = self._record_page_size
+        # The battery curve only moves on the order of hours, so it is fetched
+        # every BATTERY_CURVE_POLL_INTERVAL polls and the previous answer is
+        # reused in between. Idle polls then cost six requests instead of seven.
+        battery_due = self._polls_since_battery_curve >= BATTERY_CURVE_POLL_INTERVAL or not (
+            previous_data.get("battery_curve") or {}
+        )
+        if battery_due:
+            battery_call = self.api.async_lock_battery_curve(lock_id)
+        else:
+            battery_call = asyncio.sleep(0, result=previous_data.get("battery_curve") or {})
         results = await asyncio.gather(
             self.api.async_lock_detail_and_config(lock_id),
-            self.api.async_lock_battery_curve(lock_id),
+            battery_call,
             self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_OPEN_DOOR, page_size=page_size),
             self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ALARM, page_size=page_size),
             self.api.async_open_door_records(lock_id, record_type=LOG_TYPE_ACTION, page_size=page_size),
@@ -282,6 +296,11 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for result in results:
             if isinstance(result, DesmanLockAuthError):
                 raise result
+
+        if battery_due:
+            self._polls_since_battery_curve = 0
+        else:
+            self._polls_since_battery_curve += 1
 
         self._track_record_failures(results[2:])
 
