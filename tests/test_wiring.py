@@ -91,3 +91,27 @@ def test_unlock_hold_is_clamped_to_the_options_range():
     source = (COMPONENT / "coordinator.py").read_text(encoding="utf-8")
 
     assert "min(MAX_UNLOCK_HOLD_SECONDS, max(0, int(unlock_hold_seconds)))" in source
+
+
+def test_lock_services_accept_a_device_target():
+    # A target picker in the UI only appears when services.yaml declares it, and
+    # Home Assistant merges the selection into call.data as device_id, so the
+    # schema has to accept that key or the call is rejected as extra data.
+    services = "\n" + (COMPONENT / "services.yaml").read_text(encoding="utf-8")
+    init = (COMPONENT / "__init__.py").read_text(encoding="utf-8")
+    lock_services = (
+        "get_dynamic_password",
+        "get_digit_passwords",
+        "add_digit_password",
+        "update_digit_password",
+    )
+
+    for service in lock_services:
+        block = services.split(f"\n{service}:", 1)[1].split("\n\n", 1)[0]
+        assert "target:" in block, f"{service} has no target block"
+        assert "integration: desmanlock" in block, f"{service} target is not limited to this integration"
+
+    assert "target:" not in services.split("\ncleanup_snapshots:", 1)[1]
+    assert 'vol.Optional("device_id")' in init
+    assert init.count("**SERVICE_TARGET_FIELDS") == len(lock_services)
+    assert "def _lock_id_from_device_ids(" in init

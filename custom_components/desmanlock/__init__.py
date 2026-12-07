@@ -13,6 +13,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_register_admin_service
@@ -48,6 +49,14 @@ _LOGGER = logging.getLogger(__name__)
 type DesmanLockConfigEntry = ConfigEntry[DesmanLockDataUpdateCoordinator]
 
 SERVICE_LOCK_ID = vol.Optional(CONF_LOCK_ID)
+# ``target: device:`` in services.yaml lands in ``call.data["device_id"]`` after
+# Home Assistant merges the target into the service data. Accepting it here is
+# what lets the UI offer a device picker instead of asking for the internal id.
+SERVICE_DEVICE_ID = vol.Optional("device_id")
+SERVICE_TARGET_FIELDS = {
+    SERVICE_LOCK_ID: cv.string,
+    SERVICE_DEVICE_ID: vol.Any(cv.string, [cv.string]),
+}
 SERVICE_NAMES = (
     SERVICE_GET_DYNAMIC_PASSWORD,
     SERVICE_GET_DIGIT_PASSWORDS,
@@ -239,7 +248,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_GET_DYNAMIC_PASSWORD,
         get_dynamic_password,
-        schema=vol.Schema({SERVICE_LOCK_ID: cv.string}),
+        schema=vol.Schema({**SERVICE_TARGET_FIELDS}),
         supports_response=SupportsResponse.ONLY,
     )
     async_register_admin_service(
@@ -247,7 +256,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_GET_DIGIT_PASSWORDS,
         get_digit_passwords,
-        schema=vol.Schema({SERVICE_LOCK_ID: cv.string}),
+        schema=vol.Schema({**SERVICE_TARGET_FIELDS}),
         supports_response=SupportsResponse.ONLY,
     )
     async_register_admin_service(
@@ -257,7 +266,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         add_digit_password,
         schema=vol.Schema(
             {
-                vol.Optional(CONF_LOCK_ID): cv.string,
+                **SERVICE_TARGET_FIELDS,
                 vol.Required("real_time_switch"): vol.In((0, 1)),
                 vol.Required("range_time"): cv.string,
                 vol.Optional("remarks", default=""): cv.string,
@@ -273,7 +282,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         update_digit_password,
         schema=vol.Schema(
             {
-                vol.Optional(CONF_LOCK_ID): cv.string,
+                **SERVICE_TARGET_FIELDS,
                 vol.Required("id"): cv.string,
                 vol.Optional("remarks", default=""): cv.string,
                 vol.Required("real_time_switch"): vol.In((0, 1)),
@@ -304,9 +313,22 @@ def _async_setup_services(hass: HomeAssistant) -> None:
 
 
 def _coordinator_from_call(hass: HomeAssistant, call: ServiceCall) -> DesmanLockDataUpdateCoordinator:
-    """Return the first coordinator, or one matching requested lock id."""
+    """Return the first coordinator, or one matching the requested lock."""
     entries = hass.config_entries.async_entries(DOMAIN)
+    # ``target`` in services.yaml arrives as ``device_id``; ``lock_id`` stays as
+    # the YAML-friendly alternative and still wins when both are given.
     requested_lock_id = call.data.get(CONF_LOCK_ID)
+    if not requested_lock_id and (device_ids := _as_device_id_list(call.data.get("device_id"))):
+        requested_lock_id = _lock_id_from_device_ids(hass, device_ids)
+        if requested_lock_id is None:
+            # A device was selected but it is not one of ours (wrong integration
+            # in the target picker). Say so instead of silently using the only
+            # configured lock.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="lock_not_loaded",
+                translation_placeholders={"lock_id": ", ".join(device_ids)},
+            )
     loaded_entries = [entry for entry in entries if entry.state is ConfigEntryState.LOADED]
     if not requested_lock_id and len(loaded_entries) > 1:
         available = ", ".join(str(entry.runtime_data.lock_id) for entry in loaded_entries)
@@ -330,6 +352,38 @@ def _coordinator_from_call(hass: HomeAssistant, call: ServiceCall) -> DesmanLock
             translation_placeholders={"lock_id": str(requested_lock_id)},
         )
     raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_loaded_entry")
+
+
+def _as_device_id_list(value: Any) -> list[str]:
+    """Normalize the ``device_id`` value Home Assistant puts in the call data.
+
+    A single device target arrives as a string, a multiple selection as a list;
+    the config entry selector used by older automations may hand over an empty
+    string.
+    """
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item)]
+    return []
+
+
+def _lock_id_from_device_ids(hass: HomeAssistant, device_ids: list[str]) -> str | None:
+    """Map a ``target: device`` selection to the lock id of that device.
+
+    The device entry is keyed by ``(DOMAIN, lock_id)``, so the identifier is the
+    lock id the cloud uses. Unknown or foreign device ids are ignored and the
+    caller reports a clear error instead of raising a KeyError from inside the
+    device registry.
+    """
+    registry = dr.async_get(hass)
+    for device_id in device_ids:
+        if (device := registry.async_get(device_id)) is None:
+            continue
+        for domain, identifier in device.identifiers:
+            if domain == DOMAIN:
+                return str(identifier)
+    return None
 
 
 def _lock_id_from_call(coordinator: DesmanLockDataUpdateCoordinator, call: ServiceCall) -> str:

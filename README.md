@@ -73,7 +73,10 @@
 | 日志不再刷堆栈（v0.6.6） | 蓝牙连接失败（锁在睡觉、隔一堵墙）是常态，`_LOGGER.exception` 每次都往日志里打一整段 traceback。改为 warning 只记错误类型，完整堆栈降到 debug。 |
 | 保持时间上限收敛（v0.6.6） | 「解锁状态保持时间」表单上限 600 秒，但启动时只做了下限夹紧；手改过的 storage 写入 100000 会让门锁一直显示「已开锁」。启动时同样夹紧到 0–600。 |
 | 占位图彻底不碰事件循环（v0.6.6） | 0.6.5 只做了启动预热，理论上如果预热那次读盘失败，`async_image` 仍会在循环里重试读文件。现在这条兜底路径也走 executor。 |
-| 版本号 | `0.6.6`。 |
+| 服务支持选设备（v0.6.7） | 四个门锁类服务都加了 `target: device`，在开发者工具或自动化界面里可以直接从下拉框选门锁，不用再去翻内部 `lock_id`；YAML 里传 `lock_id` 仍然有效。 |
+| 多账号下改密码服务可用（v0.6.7） | `update_digit_password` 的 schema 里一直没有 `lock_id`，而调用前要先定位到某个集成条目——配了两把锁（两个账号）时这个服务必然报「需要指定 lock_id」，且根本没法指定。现在随 `target` 一起修好。 |
+| CI 覆盖测试代码（v0.6.7） | `Validate` 的 ruff 只检查了 `custom_components`，`tests/` 和 `conftest.py` 一直是「本地跑过、CI 不管」。现在两个作业都一起检查，测试文件不会再悄悄跑偏。 |
+| 版本号 | `0.6.7`。 |
 
 **升级后需要改自动化**：原来调用 `lock.unlock` 的地方改为 `button.press`；原来读取 `lock.xxx` 状态的地方改为读取二元传感器。
 
@@ -208,12 +211,18 @@ actions:
 
 ## 服务
 
-以下服务需 **管理员** 权限，均支持「返回响应」，可在开发者工具 → 服务或自动化 `response_variable` 中使用。多把门锁时需传 `lock_id`。
+以下服务需 **管理员** 权限，均支持「返回响应」，可在开发者工具 → 服务或自动化 `response_variable` 中使用。多把门锁时用「目标」选择设备（v0.6.7 起四个门锁服务都支持设备选择器），或在 YAML 里传 `lock_id` 二选一。
+
+```yaml
+action: desmanlock.get_dynamic_password
+target:
+  device_id: 0f8c4b9d3a2e4c1f9b7d6e5a4c3b2a19
+```
 
 | 服务 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desmanlock.get_dynamic_password` | 读取当前动态密码 | `lock_id`（可选） |
-| `desmanlock.get_digit_passwords` | 读取数字密码列表 | `lock_id`（可选） |
+| `desmanlock.get_dynamic_password` | 读取当前动态密码 | `lock_id`（可选，或用目标选择设备） |
+| `desmanlock.get_digit_passwords` | 读取数字密码列表 | `lock_id`（可选，或用目标选择设备） |
 | `desmanlock.add_digit_password` | 新增数字密码 | `range_time`、`remarks`、`real_time_switch`、`alarm_switch` |
 | `desmanlock.update_digit_password` | 修改数字密码 | `id`、`remarks`、`range_time`、`state` |
 | `desmanlock.cleanup_snapshots` | 清理本地抓拍图 | `retention_days`（默认 30） |

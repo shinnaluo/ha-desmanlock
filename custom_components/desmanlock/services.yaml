@@ -1,4 +1,7 @@
 get_dynamic_password:
+  target:
+    device:
+      integration: desmanlock
   fields:
     lock_id:
       selector:
@@ -6,6 +9,9 @@ get_dynamic_password:
       required: false
 
 get_digit_passwords:
+  target:
+    device:
+      integration: desmanlock
   fields:
     lock_id:
       selector:
@@ -13,6 +19,9 @@ get_digit_passwords:
       required: false
 
 add_digit_password:
+  target:
+    device:
+      integration: desmanlock
   fields:
     lock_id:
       selector:
@@ -42,6 +51,9 @@ add_digit_password:
       required: false
 
 update_digit_password:
+  target:
+    device:
+      integration: desmanlock
   fields:
     lock_id:
       selector:
