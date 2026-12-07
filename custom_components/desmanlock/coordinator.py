@@ -60,6 +60,12 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER,
             name=DOMAIN,
             update_interval=timedelta(seconds=scan_interval),
+            # The cloud payload is identical between polls most of the time and
+            # the merge below produces an equal dict, so there is nothing for
+            # the entities to re-render. Leaving this at the default re-wrote
+            # every entity (and a recorder row for each) every scan interval
+            # even when the lock had not been touched.
+            always_update=False,
         )
         self.api = api
         self.lock_id = lock_id
@@ -171,7 +177,22 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Fetch latest data from DSM cloud."""
         try:
             previous_data = self.data or {}
-            locks = await self.api.async_lock_list()
+            lock_id = self.lock_id
+            # The lock list and the lock detail are independent of each other,
+            # and either one failing makes the whole poll unusable, so they run
+            # together. The secondary batch below is the second stage; a poll
+            # used to cost three serial round trips and now costs two.
+            locks_result, detail_result = await asyncio.gather(
+                self.api.async_lock_list(),
+                self.api.async_lock_detail(lock_id),
+                return_exceptions=True,
+            )
+            for result in (locks_result, detail_result):
+                if isinstance(result, DesmanLockAuthError):
+                    raise result
+                if isinstance(result, BaseException):
+                    raise UpdateFailed(str(result)) from result
+            locks = locks_result
             if not locks:
                 # An empty list is a real answer, not a failure: a failing
                 # request raises above and never reaches this line. Falling
@@ -183,11 +204,6 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._select_lock(locks),
                 previous_data.get("lock") or {},
             )
-            lock_id = self.lock_id
-            # The lock detail decides whether this poll is usable at all, so
-            # it is fetched first; everything else is independent and runs
-            # concurrently instead of adding up to half a dozen round trips.
-            detail = await self.api.async_lock_detail(lock_id)
             (
                 detail_config,
                 battery_curve,
@@ -196,7 +212,7 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 action_records,
             ) = await self._async_fetch_secondary(lock_id, previous_data)
             detail = _merge_current_with_previous(
-                detail,
+                detail_result,
                 previous_data.get("detail") or {},
             )
             detail_config = _merge_current_with_previous(

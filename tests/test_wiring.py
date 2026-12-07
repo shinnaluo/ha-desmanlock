@@ -93,6 +93,26 @@ def test_unlock_hold_is_clamped_to_the_options_range():
     assert "min(MAX_UNLOCK_HOLD_SECONDS, max(0, int(unlock_hold_seconds)))" in source
 
 
+def test_poll_fetches_lock_list_and_detail_concurrently():
+    # Three serial round trips per poll was the old shape: list -> detail ->
+    # secondary batch. The first two are independent, so they must be gathered.
+    source = (COMPONENT / "coordinator.py").read_text(encoding="utf-8")
+
+    assert "locks_result, detail_result = await asyncio.gather(" in source
+    assert "self.api.async_lock_list()," in source
+    assert "self.api.async_lock_detail(lock_id)," in source
+    assert "locks = await self.api.async_lock_list()" not in source
+
+
+def test_coordinator_does_not_republish_unchanged_data():
+    # Without always_update=False the coordinator re-notified every entity each
+    # scan interval, so ~20 entities wrote a state (and a recorder row) even
+    # when the cloud payload had not changed at all.
+    source = (COMPONENT / "coordinator.py").read_text(encoding="utf-8")
+
+    assert "always_update=False" in source
+
+
 def test_lock_services_accept_a_device_target():
     # A target picker in the UI only appears when services.yaml declares it, and
     # Home Assistant merges the selection into call.data as device_id, so the

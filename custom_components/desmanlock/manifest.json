@@ -1,14 +1,22 @@
 {
   "domain": "desmanlock",
   "name": "Desman Lock",
-  "codeowners": ["@shinnaluo"],
+  "codeowners": [
+    "@shinnaluo"
+  ],
   "config_flow": true,
-  "dependencies": ["bluetooth"],
+  "dependencies": [
+    "bluetooth"
+  ],
   "documentation": "https://github.com/shinnaluo/ha-desmanlock",
   "integration_type": "device",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/shinnaluo/ha-desmanlock/issues",
-  "loggers": ["custom_components.desmanlock"],
-  "requirements": ["bleak-retry-connector>=3.6.0"],
-  "version": "0.6.7"
+  "loggers": [
+    "custom_components.desmanlock"
+  ],
+  "requirements": [
+    "bleak-retry-connector>=3.6.0"
+  ],
+  "version": "0.6.8"
 }
