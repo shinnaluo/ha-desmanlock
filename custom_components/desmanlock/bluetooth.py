@@ -55,6 +55,19 @@ class DesmanBluetoothLock:
         self._client: DesmanBleakClient | None = None
         self._operation_lock = asyncio.Lock()
         self._id2_cipher_state = False
+        # (cache key, cipher state, protocol) for the protocol config call. The
+        # answer is a pure function of meter type and firmware version, so it
+        # only needs to be fetched again when the lock's firmware changes - or
+        # after an unlock failed, in case the account's encryption setting was
+        # changed in the app behind our back. Clear on failure, never on time.
+        self._protocol_cache: tuple[str, bool, str] | None = None
+        # One notification subscription per connection. The lock answers on a
+        # single characteristic; subscribing and unsubscribing around every
+        # packet cost two extra GATT round trips per step, and an ID2 unlock
+        # runs six to eight steps.
+        self._notify_client: Any | None = None
+        self._pending_response: asyncio.Future[bytes] | None = None
+        self._received = bytearray()
 
     def update_data(
         self,
@@ -87,6 +100,14 @@ class DesmanBluetoothLock:
         """Forget a connection dropped by the lock."""
         if self._client is client:
             self._client = None
+        if self._notify_client is client:
+            self._notify_client = None
+        # A drop in the middle of an exchange would otherwise sit on the
+        # RESPONSE_TIMEOUT before the button reports anything; fail the pending
+        # read at once instead.
+        future = self._pending_response
+        if future is not None and not future.done():
+            future.set_exception(_error("ble_no_response"))
         _LOGGER.debug("Desman lock disconnected")
 
     async def async_unlock(self, ble_device: Any | None = None) -> None:
@@ -100,12 +121,16 @@ class DesmanBluetoothLock:
                 # next press would then "reuse" a connection the lock already
                 # dropped and fail again; close it so every attempt starts from
                 # a fresh connection.
+                self._protocol_cache = None
                 await self._async_reset_connection()
                 raise
 
     async def _async_reset_connection(self) -> None:
         """Drop the cached client and close it if it is still connected."""
         client, self._client = self._client, None
+        self._notify_client = None
+        self._pending_response = None
+        self._received.clear()
         if client is None:
             return
         try:
@@ -122,45 +147,42 @@ class DesmanBluetoothLock:
             raise _error("lock_unavailable")
 
         _LOGGER.debug("Running Desman phone unlock preflight for lock %s", lock_id)
-        if not await self._api.async_phone_open_control_state(lock_id):
-            raise _error("phone_unlock_blocked")
+        client = self._client
+        if client is not None and not client.is_connected:
+            self._client = None
+            client = None
 
-        protocol = await self._async_protocol(lock_mac)
+        # None of these three needs the GATT link and none of them needs another
+        # one's answer, so they run together: the cloud preflight, the protocol
+        # config (served from cache unless the firmware changed) and the device
+        # lookup - including an active scan. Run one after another as before,
+        # every press paid two cloud round trips *before* it even started
+        # scanning, and a cache miss then added the full SCAN_TIMEOUT on top.
+        if client is None:
+            locate = self._async_locate_device(ble_device, lock_mac)
+        else:
+            locate = asyncio.sleep(0, result=None)
+        preflight, protocol_result, located = await asyncio.gather(
+            self._api.async_phone_open_control_state(lock_id),
+            self._async_protocol(lock_mac),
+            locate,
+            return_exceptions=True,
+        )
+        for result in (preflight, protocol_result):
+            if isinstance(result, BaseException):
+                raise result
+        ble_device = None if isinstance(located, BaseException) else located
+        if not preflight:
+            raise _error("phone_unlock_blocked")
+        protocol = protocol_result
         _LOGGER.debug(
             "Starting Desman Bluetooth unlock: lock_id=%s lock_mac=%s lock_type=%s",
             lock_id,
             lock_mac,
             self._lock.get("lockType") or self._detail.get("type"),
         )
-        client = self._client
-        if client is not None and not client.is_connected:
-            self._client = None
-            client = None
         if client is not None:
             _LOGGER.debug("Reusing persistent connection to Desman lock %s", lock_mac)
-        elif ble_device is None and self._hass is not None:
-            ble_device = bluetooth.async_ble_device_from_address(self._hass, lock_mac, connectable=True)
-            if ble_device is None:
-                ble_device = _ha_device_by_lock_name(self._hass, lock_mac)
-        if client is None and ble_device is None:
-            # Home Assistant's device cache only holds locks its own scanners
-            # have seen, and its advertisement cache only what was broadcast
-            # recently. A Desman lock sleeps until it is touched, so both are
-            # usually empty even when the lock is right next to the host.
-            # Falling through here used to raise "out of range" without ever
-            # scanning; scan actively first (habluetooth backs BleakScanner
-            # while the bluetooth integration is loaded).
-            _LOGGER.debug(
-                "Scanning up to %s seconds for Desman lock %s (name suffix %s)",
-                SCAN_TIMEOUT,
-                lock_mac,
-                _lock_name_suffix(lock_mac),
-            )
-            try:
-                ble_device = await async_find_desman_device(lock_mac)
-            except Exception as err:  # noqa: BLE001 - scan failure is not fatal here
-                _LOGGER.debug("Active scan for Desman lock %s failed: %s", lock_mac, err)
-                ble_device = None
         if client is None and ble_device is None:
             raise _error("lock_out_of_range", lock_mac=lock_mac)
 
@@ -257,10 +279,51 @@ class DesmanBluetoothLock:
         if unlock_ack != 0:
             raise _error("unlock_rejected", ack=unlock_ack)
 
+    async def _async_locate_device(self, ble_device: Any | None, lock_mac: str) -> Any | None:
+        """Return a connectable device from HA's caches, else scan for one."""
+        if ble_device is not None:
+            return ble_device
+        if self._hass is None:
+            return None
+        ble_device = bluetooth.async_ble_device_from_address(self._hass, lock_mac, connectable=True)
+        if ble_device is not None:
+            return ble_device
+        ble_device = _ha_device_by_lock_name(self._hass, lock_mac)
+        if ble_device is not None:
+            return ble_device
+        # Home Assistant's device cache only holds locks its own scanners have
+        # seen, and its advertisement cache only what was broadcast recently.
+        # A Desman lock sleeps until it is touched, so both are usually empty
+        # even when the lock is right next to the host. Falling through here
+        # used to raise "out of range" without ever scanning; scan actively
+        # instead (habluetooth backs BleakScanner while the bluetooth
+        # integration is loaded).
+        _LOGGER.debug(
+            "Scanning up to %s seconds for Desman lock %s (name suffix %s)",
+            SCAN_TIMEOUT,
+            lock_mac,
+            _lock_name_suffix(lock_mac),
+        )
+        try:
+            return await async_find_desman_device(lock_mac)
+        except Exception as err:  # noqa: BLE001 - scan failure is not fatal here
+            _LOGGER.debug("Active scan for Desman lock %s failed: %s", lock_mac, err)
+            return None
+
     async def _async_protocol(self, lock_mac: str) -> str:
         """Select the app protocol from current device capabilities."""
         meter_type = str(self._detail.get("meterType") or self._lock.get("meterType") or "")
         firmware = str(self._detail.get("softwareVersion") or self._lock.get("softwareVersion") or "")
+        cache_key = f"{meter_type}|{firmware}"
+        if self._protocol_cache is not None and self._protocol_cache[0] == cache_key:
+            _cached_key, cipher_state, protocol = self._protocol_cache
+            self._id2_cipher_state = cipher_state
+            _LOGGER.debug(
+                "Reusing cached Desman unlock protocol: protocol=%s cipher_state=%s",
+                protocol,
+                cipher_state,
+            )
+            return protocol
         config = await self._api.async_lock_protocol_config(lock_mac, meter_type, firmware)
         base_info = config.get("lockBaseInfo") or {}
         encryption = str(base_info.get("openDoorEncryType") or "").upper()
@@ -271,6 +334,7 @@ class DesmanBluetoothLock:
             if encryption == "ID2"
             else ("DH" if encryption == "DH" or config.get("cipherType") == 3 else "STANDARD")
         )
+        self._protocol_cache = (cache_key, self._id2_cipher_state, protocol)
         _LOGGER.debug(
             "Selected Desman unlock protocol: protocol=%s encryption=%s "
             "encryption_lock=%s cipher_type=%s cipher_state=%s",
@@ -372,24 +436,35 @@ class DesmanBluetoothLock:
             raise _error("id2_step_failed", step=step, ack=ack)
         return reply
 
+    def _handle_notification(self, _sender: Any, data: bytearray) -> None:
+        """Feed one notification into the waiting exchange."""
+        future = self._pending_response
+        if future is None or future.done():
+            return
+        self._received.extend(data)
+        if len(self._received) < 5:
+            return
+        expected_length = int.from_bytes(self._received[3:5], "big") + 7
+        if len(self._received) >= expected_length:
+            future.set_result(bytes(self._received[:expected_length]))
+
+    async def _async_ensure_notify(self, client: Any) -> None:
+        """Subscribe to the lock's response characteristic once per connection."""
+        if self._notify_client is client and client.is_connected:
+            return
+        await client.start_notify(NOTIFY_CHARACTERISTIC, self._handle_notification)
+        self._notify_client = client
+        _LOGGER.debug("Enabled notifications on %s", NOTIFY_CHARACTERISTIC)
+
     async def _async_write_and_wait(self, client: Any, command: bytes) -> bytes:
         """Write one app-generated packet and collect its complete notification."""
+        await self._async_ensure_notify(client)
         loop = asyncio.get_running_loop()
+        # Drop anything the lock pushed after the previous exchange, so a late
+        # duplicate cannot be mistaken for this command's answer.
+        self._received.clear()
         response: asyncio.Future[bytes] = loop.create_future()
-        received = bytearray()
-
-        def notification_handler(_sender: Any, data: bytearray) -> None:
-            if response.done():
-                return
-            received.extend(data)
-            if len(received) < 5:
-                return
-            expected_length = int.from_bytes(received[3:5], "big") + 7
-            if len(received) >= expected_length:
-                response.set_result(bytes(received[:expected_length]))
-
-        await client.start_notify(NOTIFY_CHARACTERISTIC, notification_handler)
-        _LOGGER.debug("Enabled notifications on %s", NOTIFY_CHARACTERISTIC)
+        self._pending_response = response
         try:
             for offset in range(0, len(command), 20):
                 chunk = command[offset : offset + 20]
@@ -402,6 +477,7 @@ class DesmanBluetoothLock:
                 await client.write_gatt_char(WRITE_CHARACTERISTIC, chunk, response=True)
             return await asyncio.wait_for(response, RESPONSE_TIMEOUT)
         except Exception as err:
+            self._notify_client = None
             if self._client is client:
                 self._client = None
             try:
@@ -415,10 +491,8 @@ class DesmanBluetoothLock:
                 raise
             raise _error("ble_transport_error", error=type(err).__name__) from err
         finally:
-            try:
-                await client.stop_notify(NOTIFY_CHARACTERISTIC)
-            except Exception:
-                _LOGGER.debug("Failed to stop Desman BLE notifications", exc_info=True)
+            if self._pending_response is response:
+                self._pending_response = None
 
 
 def _error(translation_key: str, **placeholders: Any) -> HomeAssistantError:

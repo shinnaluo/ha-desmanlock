@@ -74,7 +74,51 @@ def test_ble_lookup_scans_when_home_assistant_has_no_cached_device():
     source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
 
     assert "ble_device is None and self._hass is None" not in source
-    assert "ble_device = await async_find_desman_device(lock_mac)" in source
+    assert "return await async_find_desman_device(lock_mac)" in source
+    assert "async def _async_locate_device(" in source
+
+
+def test_bluetooth_preflight_runs_concurrently_with_the_scan():
+    # The cloud preflight, the protocol config and the device lookup/scan
+    # depend on nothing but their own inputs, so a press must not pay them one
+    # after another: two cloud round trips used to finish before the scan even
+    # started.
+    source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
+
+    assert "preflight, protocol_result, located = await asyncio.gather(" in source
+    assert "self._api.async_phone_open_control_state(lock_id)," in source
+    assert "self._async_protocol(lock_mac)," in source
+    assert "if not await self._api.async_phone_open_control_state(lock_id):" not in source
+
+
+def test_protocol_config_is_cached_until_the_firmware_changes():
+    source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
+
+    assert "self._protocol_cache = (cache_key, self._id2_cipher_state, protocol)" in source
+    assert "if self._protocol_cache is not None and self._protocol_cache[0] == cache_key:" in source
+    # A failed unlock may mean the app-side encryption setting changed; drop
+    # the cache so the next attempt re-asks the cloud instead of retrying a
+    # stale protocol forever.
+    assert "self._protocol_cache = None" in source.split("async def _async_reset_connection")[0]
+
+
+def test_notifications_are_subscribed_once_per_connection():
+    # start_notify/stop_notify around every packet cost two GATT round trips
+    # per step; an ID2 unlock runs six to eight steps.
+    source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
+
+    assert "async def _async_ensure_notify(" in source
+    assert "await client.start_notify(NOTIFY_CHARACTERISTIC, self._handle_notification)" in source
+    assert "await client.stop_notify(" not in source
+
+
+def test_unlock_button_does_not_wait_for_the_cloud_poll():
+    # async_request_refresh only returns once the whole seven-request poll is
+    # done; waiting for it held the press open after the door was already open.
+    source = (COMPONENT / "button.py").read_text(encoding="utf-8")
+
+    assert "self.hass.async_create_task(self.coordinator.async_request_refresh())" in source
+    assert "await self.coordinator.async_request_refresh()" not in source
 
 
 def test_failed_unlock_drops_the_cached_ble_connection():

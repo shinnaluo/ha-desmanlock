@@ -46,4 +46,9 @@ class DesmanUnlockButton(DesmanLockEntity, ButtonEntity):
         # next cloud poll (5 minutes by default).
         self.coordinator.mark_unlocked()
         _LOGGER.debug("Bluetooth unlock completed for Desman lock %s", self.lock_id)
-        await self.coordinator.async_request_refresh()
+        # Ask for a cloud poll so the log/state catches up, but do not wait for
+        # it: `async_request_refresh` only returns once all seven requests of a
+        # refresh have finished, which used to hold the button press (and any
+        # automation waiting on it) for another second or two after the door
+        # was already open.
+        self.hass.async_create_task(self.coordinator.async_request_refresh())
