@@ -222,7 +222,10 @@ class DesmanLockSnapshotImage(DesmanLockEntity, ImageEntity):
             # so the image proxy and image.snapshot keep working. It is cached
             # briefly (see _placeholder_stale) so a transient cloud failure does
             # not hide the next real snapshot.
-            fallback = _placeholder_bytes()
+            # Read it through the executor as well: the setup pre-warm normally
+            # leaves only a memory read, but if that read failed (file removed
+            # from a partial install) this call must not block the loop either.
+            fallback = await self.hass.async_add_executor_job(_placeholder_bytes)
             if fallback is None:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,

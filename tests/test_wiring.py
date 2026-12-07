@@ -65,3 +65,29 @@ def test_diagnostics_redacts_credentials():
     assert const.CONF_PHONE in TO_REDACT
     assert "password" in TO_REDACT
     assert {"token", "accessToken", "sessionId"} <= TO_REDACT
+
+
+def test_ble_lookup_scans_when_home_assistant_has_no_cached_device():
+    # A sleeping lock is usually in neither the known-device cache nor the
+    # advertisement cache, so an active scan must be reachable while running
+    # inside Home Assistant (not only when hass is None).
+    source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
+
+    assert "ble_device is None and self._hass is None" not in source
+    assert "ble_device = await async_find_desman_device(lock_mac)" in source
+
+
+def test_failed_unlock_drops_the_cached_ble_connection():
+    # A rejection in the middle of the exchange must not leave a dead client in
+    # self._client, otherwise every later press reuses a connection the lock
+    # already dropped.
+    source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
+
+    assert "await self._async_reset_connection()" in source
+    assert "client, self._client = self._client, None" in source
+
+
+def test_unlock_hold_is_clamped_to_the_options_range():
+    source = (COMPONENT / "coordinator.py").read_text(encoding="utf-8")
+
+    assert "min(MAX_UNLOCK_HOLD_SECONDS, max(0, int(unlock_hold_seconds)))" in source

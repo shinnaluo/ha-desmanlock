@@ -28,6 +28,7 @@ from .const import (
     DEFAULT_UNLOCK_HOLD_SECONDS,
     DOMAIN,
     MAX_SCAN_INTERVAL,
+    MAX_UNLOCK_HOLD_SECONDS,
     MIN_SCAN_INTERVAL,
 )
 
@@ -242,7 +243,7 @@ def _scan_interval_validator() -> vol.All:
 
 def _unlock_hold_validator() -> vol.All:
     """Return unlock hold duration validator (0 disables optimistic state)."""
-    return vol.All(vol.Coerce(int), vol.Range(min=0, max=600))
+    return vol.All(vol.Coerce(int), vol.Range(min=0, max=MAX_UNLOCK_HOLD_SECONDS))
 
 
 def _user_schema(user_input: dict[str, Any] | None = None) -> vol.Schema:

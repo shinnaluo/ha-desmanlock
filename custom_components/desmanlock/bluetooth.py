@@ -92,7 +92,27 @@ class DesmanBluetoothLock:
     async def async_unlock(self, ble_device: Any | None = None) -> None:
         """Exchange the challenge and send the encrypted unlock command."""
         async with self._operation_lock:
-            await self._async_unlock(ble_device)
+            try:
+                await self._async_unlock(ble_device)
+            except Exception:
+                # A rejected challenge or a cloud error in the middle of the
+                # exchange leaves the socket open and ``self._client`` set. The
+                # next press would then "reuse" a connection the lock already
+                # dropped and fail again; close it so every attempt starts from
+                # a fresh connection.
+                await self._async_reset_connection()
+                raise
+
+    async def _async_reset_connection(self) -> None:
+        """Drop the cached client and close it if it is still connected."""
+        client, self._client = self._client, None
+        if client is None:
+            return
+        try:
+            if client.is_connected:
+                await client.disconnect()
+        except Exception:
+            _LOGGER.debug("Failed to close Desman BLE client", exc_info=True)
 
     async def _async_unlock(self, ble_device: Any | None = None) -> None:
         """Execute one unlock while holding the operation lock."""
@@ -122,14 +142,25 @@ class DesmanBluetoothLock:
             ble_device = bluetooth.async_ble_device_from_address(self._hass, lock_mac, connectable=True)
             if ble_device is None:
                 ble_device = _ha_device_by_lock_name(self._hass, lock_mac)
-        if client is None and ble_device is None and self._hass is None:
+        if client is None and ble_device is None:
+            # Home Assistant's device cache only holds locks its own scanners
+            # have seen, and its advertisement cache only what was broadcast
+            # recently. A Desman lock sleeps until it is touched, so both are
+            # usually empty even when the lock is right next to the host.
+            # Falling through here used to raise "out of range" without ever
+            # scanning; scan actively first (habluetooth backs BleakScanner
+            # while the bluetooth integration is loaded).
             _LOGGER.debug(
                 "Scanning up to %s seconds for Desman lock %s (name suffix %s)",
                 SCAN_TIMEOUT,
                 lock_mac,
                 _lock_name_suffix(lock_mac),
             )
-            ble_device = await async_find_desman_device(lock_mac)
+            try:
+                ble_device = await async_find_desman_device(lock_mac)
+            except Exception as err:  # noqa: BLE001 - scan failure is not fatal here
+                _LOGGER.debug("Active scan for Desman lock %s failed: %s", lock_mac, err)
+                ble_device = None
         if client is None and ble_device is None:
             raise _error("lock_out_of_range", lock_mac=lock_mac)
 
@@ -147,7 +178,11 @@ class DesmanBluetoothLock:
                     disconnected_callback=self._disconnected,
                 )
             except Exception as err:
-                _LOGGER.exception("Failed to connect to Desman lock %s", lock_mac)
+                # A sleeping or out-of-range lock is a normal failure, not a
+                # bug: a warning with the error type is enough, the traceback
+                # stays at debug level so the log is not flooded with them.
+                _LOGGER.warning("Could not connect to Desman lock %s: %s", lock_mac, type(err).__name__)
+                _LOGGER.debug("Connect failure detail", exc_info=True)
                 raise _error("ble_connect_failed", error=type(err).__name__) from err
             self._client = client
             _LOGGER.debug("Connected persistently to Desman lock %s", lock_mac)

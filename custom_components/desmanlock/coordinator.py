@@ -24,6 +24,7 @@ from .const import (
     LOG_TYPE_ALARM,
     LOG_TYPE_OPEN_DOOR,
     MAX_UNLOCK_EVENTS_PER_POLL,
+    MAX_UNLOCK_HOLD_SECONDS,
     RECORD_PAGE_SIZE,
     RECORD_PAGE_SIZE_FALLBACK,
     UNLOCK_KEY_HISTORY,
@@ -63,7 +64,10 @@ class DesmanLockDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.api = api
         self.lock_id = lock_id
         self.bluetooth = DesmanBluetoothLock(hass, api, {}, {}, {})
-        self.unlock_hold_seconds = max(0, int(unlock_hold_seconds))
+        # Storage written by an older version (or edited by hand) can hold any
+        # value here; clamp it to the range the options form allows, otherwise a
+        # stray 100000 would report the door as unlocked for a day.
+        self.unlock_hold_seconds = min(MAX_UNLOCK_HOLD_SECONDS, max(0, int(unlock_hold_seconds)))
         self.last_unlock_at: datetime | None = None
         self._unlock_hold_cancel: Callable[[], None] | None = None
         self._log_hold_cancel: Callable[[], None] | None = None

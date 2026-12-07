@@ -46,6 +46,9 @@ PLATFORMS = ["binary_sensor", "button", "event", "image", "sensor"]
 # cloud records only.
 CONF_UNLOCK_HOLD_SECONDS = "unlock_hold_seconds"
 DEFAULT_UNLOCK_HOLD_SECONDS = 30
+# Upper bound for the optimistic "just unlocked" window. Anything above ten
+# minutes would keep reporting the door as open long after it auto-locked.
+MAX_UNLOCK_HOLD_SECONDS = 600
 
 BASE_URL = "https://nyuwa.dsmxp.com"
 # The desman cloud signs alarm-snapshot object keys with its own master

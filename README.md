@@ -68,7 +68,12 @@
 | 测试进仓（v0.6.4） | `tests/` 进入仓库，`Validate` 新增独立的 `pytest` 作业（Python 3.13 + 固定版本 HA），覆盖状态推断（保持窗口、时钟偏移、无时间戳、自动上锁）、开锁记录解析与事件负载、翻译文件中英对称与占位符一致、服务字段三方一致、`PLATFORMS` 模块齐全、诊断脱敏集合。 |
 | 最低 HA 版本修正（v0.6.5） | `config_flow.py` 用的是 HA 2025.8 才引入的 `OptionsFlowWithReload`，而 `hacs.json` 一直写着 `2024.11.0`。在 2024.11–2025.7 的 core 上 HACS 会照常允许安装，装完却连 `config_flow.py` 都导入不了（`cannot import name 'OptionsFlowWithReload'`），集成直接起不来。最低版本改为 `2025.8.0`，并加了测试守住这条对应关系。 |
 | 占位图不阻塞事件循环（v0.6.5） | 兜底抓拍图原来在 `async_image` 里直接 `read_bytes()`，属于事件循环中的阻塞 `open()`（HA 会记一条 «Detected blocking call» 警告）。改为启动时在 executor 里预热缓存，之后只读内存。 |
-| 版本号 | `0.6.5`。 |
+| 开锁前先真正扫描（v0.6.6） | 走 HA 安装时，开锁只查 HA 的蓝牙设备缓存和广播缓存，两者都空就直接报「门锁不在范围内」——而德施曼锁平时休眠、不广播，缓存里通常确实没有它，于是门锁就在旁边也按不动。现在两条缓存都查不到时会主动扫描 `SCAN_TIMEOUT` 秒再报错，恢复了「锁不在范围」本该有的含义。 |
+| 失败后断开重连（v0.6.6） | 开锁在挑战校验或云端取命令阶段失败时，之前会把蓝牙连接留在 `self._client` 里不关闭。下一次按键复用这条锁早已丢弃的连接，于是连续失败，直到重载集成。现在任何一步失败都会丢掉并关闭连接，下次从新连接开始。 |
+| 日志不再刷堆栈（v0.6.6） | 蓝牙连接失败（锁在睡觉、隔一堵墙）是常态，`_LOGGER.exception` 每次都往日志里打一整段 traceback。改为 warning 只记错误类型，完整堆栈降到 debug。 |
+| 保持时间上限收敛（v0.6.6） | 「解锁状态保持时间」表单上限 600 秒，但启动时只做了下限夹紧；手改过的 storage 写入 100000 会让门锁一直显示「已开锁」。启动时同样夹紧到 0–600。 |
+| 占位图彻底不碰事件循环（v0.6.6） | 0.6.5 只做了启动预热，理论上如果预热那次读盘失败，`async_image` 仍会在循环里重试读文件。现在这条兜底路径也走 executor。 |
+| 版本号 | `0.6.6`。 |
 
 **升级后需要改自动化**：原来调用 `lock.unlock` 的地方改为 `button.press`；原来读取 `lock.xxx` 状态的地方改为读取二元传感器。
 
@@ -160,7 +165,7 @@ actions:
 > [!IMPORTANT]
 > 如果之前在 HACS 里添加的是上游 `chliny/ha-desmanlock`，请先到 **HACS → 右上角菜单 → 自定义存储库** 删除该条目，再重新添加 `https://github.com/shinnaluo/ha-desmanlock`（类别选「集成」）。否则 HACS 会继续去上游检查更新，把旧的 `lock` 实体装回来。
 
-本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；当前 `v0.6.3` 已发布。
+本仓库的 `hacs.json` 不再依赖 Release 附件，HACS 直接读取仓库中的 `custom_components/desmanlock` 内容，版本与更新提示均以本仓库为准。仓库自带的 Release 工作流会在推送 `v*` 标签时打包组件并创建 Release，也可在 GitHub 网页手动发布；最新版本及版本说明见 [Releases](https://github.com/shinnaluo/ha-desmanlock/releases/latest)。
 
 > [!NOTE]
 > GitHub 对 Fork 仓库默认可能禁用 Actions。若打标签后没有自动生成 Release，到 **Actions** 页面启用一次即可；HACS 的更新检测本身不依赖该工作流。
@@ -218,7 +223,7 @@ actions:
 - 依赖德施曼云端和网络连接，无法离线工作。
 - 抓拍图片由德施曼云端按告警时间戳签名换取腾讯云临时地址（v0.4.0 起），仅支持云端仍保留的图片；取不到时显示内置占位图。
 - **门锁状态是事件推断值，不是物理读数**（`state_is_inferred: true`）：云端没有实时锁舌/门磁字段。显式「自动上锁」记录优先；其他开锁事件只在发生后「解锁状态保持时间」（默认 30 秒）内显示「已解锁」，到期自动回到「已上锁」。窗口到期由定时器主动刷新，无需等下一次 5 分钟云端轮询。`state_source` 标明依据：`cloud_auto_lock`、`cloud_unlock_recent`、`cloud_unlock_expired`、`unlock_in_progress`、`auto_lock_timeout`、`cloud_record*`（无法解析时间或时区不匹配时退回旧逻辑）、`unknown`。
-- 蓝牙开锁要求 Home Assistant 主机（或支持主动连接的蓝牙代理）位于门锁通信范围内。
+- 蓝牙开锁要求 Home Assistant 主机（或支持主动连接的蓝牙代理）位于门锁通信范围内。门锁平时休眠、不广播，因此按键时会先查 HA 的蓝牙缓存，查不到再主动扫描最多 20 秒（v0.6.6 起），仍找不到才报「不在范围内」。
 - 成功建立 GATT 连接后，集成会保持并复用该连接，直到门锁主动断开或集成卸载。
 - 集成会读取门锁协议配置，并按 App 规则选择标准（`00`/`01`）或 DH 密钥参数；ID2 安全芯片协议（`02`）已实现使能、激活、认证与命令加解密流程，实际能否落地取决于门锁固件与厂商认证库，失败时会在日志中给出具体阶段。
 - App 协议只提供主动开锁；调用上锁会直接返回不支持错误。
@@ -240,7 +245,7 @@ actions:
 - 提示**「云端拒绝了本次请求」**（v0.5.0 起）：云端收到了请求但拒绝执行，通常是限流、风控或服务端异常，**不是密码问题**。日志里会打出 `code` 与原文，隔几分钟重试；连续出现请附日志提 issue。
 - 提示**「需要重新认证」**（v0.5.0 起）：到集成卡片点「重新认证」，只填密码即可；表单验证通过后会写回配置条目并自动重载，无需删除集成。
 - 提示**「无法连接德施曼云端」**：这才是真正的网络问题。检查 HA 容器能否解析并访问 `nyuwa.dsmxp.com`（Docker 版可用 `docker exec <容器名> curl -I https://nyuwa.dsmxp.com/` 测试）、DNS、代理和防火墙。
-- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.6.5`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」，且实体里有一个 `event.desmanlock_*_unlock` 开锁事件。
+- **装完仍是 `0.2.8` / 表单只有 4 个字段**：说明 HACS 还在从上游 `chliny/ha-desmanlock` 下载。上游 `hacs.json` 带 `zip_release`，会拉取它 v0.2.8 Release 的 `desmanlock.zip`。请到 HACS → 右上角菜单 → 自定义存储库删除上游条目，重新添加本仓库并重启 HA；或直接用本仓库 Release 的 `desmanlock.zip` 覆盖 `<config>/custom_components/desmanlock`。判别方法：本分支的 `manifest.json` 有 `documentation` 字段且版本为 `0.6.x`，上游为空且为 `0.2.8`；本分支表单多一个「解锁状态保持时间」，且实体里有一个 `event.desmanlock_*_unlock` 开锁事件。
 - 实体暂时不可用时，检查 Home Assistant 是否可以访问 `nyuwa.dsmxp.com`。
 - 如需提交问题，请附上 Home Assistant 版本、集成版本、门锁型号、诊断信息（见下）和已脱敏的相关日志。请勿公开账号、密码、动态密码、数字密码、Token 或门锁 ID。
 
