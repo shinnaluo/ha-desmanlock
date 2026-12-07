@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from time import perf_counter
 from typing import Any
 
 from bleak import BleakClient, BleakScanner
@@ -72,6 +73,10 @@ class DesmanBluetoothLock:
         # are cancelled if the exchange is torn down before any of them is
         # awaited, so a failed press leaves no request running behind it.
         self._speculative: set[asyncio.Task[dict[str, Any]]] = set()
+        # Phase durations of the most recent press, in milliseconds. Reported
+        # through diagnostics so a slow or failing unlock can be diagnosed from
+        # the UI instead of from a live log.
+        self._last_timing: dict[str, float] = {}
 
     def update_data(
         self,
@@ -92,6 +97,9 @@ class DesmanBluetoothLock:
             "has_lock_data": bool(self._lock),
             "has_detail": bool(self._detail),
             "cipher_state_ready": self._id2_cipher_state,
+            "early_cloud_commands": BLE_EARLY_CLOUD_COMMANDS,
+            "protocol_cache": None if self._protocol_cache is None else self._protocol_cache[2],
+            "last_unlock": dict(self._last_timing),
         }
 
     async def async_close(self) -> None:
@@ -163,6 +171,7 @@ class DesmanBluetoothLock:
             try:
                 await self._async_unlock(ble_device)
             except Exception:
+                self._last_timing["failed"] = 1.0
                 # A rejected challenge or a cloud error in the middle of the
                 # exchange leaves the socket open and ``self._client`` set. The
                 # next press would then "reuse" a connection the lock already
@@ -193,6 +202,19 @@ class DesmanBluetoothLock:
         lock_mac = str(self._detail.get("lockMac") or self._lock.get("lockMac") or "").upper()
         if not lock_id or not lock_mac:
             raise _error("lock_unavailable")
+
+        started = perf_counter()
+        mark_at = started
+        timing: dict[str, float] = {}
+        self._last_timing = timing
+
+        def mark(phase: str) -> None:
+            """Record the milliseconds spent since the previous mark."""
+            nonlocal mark_at
+            now = perf_counter()
+            timing[f"{phase}_ms"] = round((now - mark_at) * 1000, 1)
+            timing["total_ms"] = round((now - started) * 1000, 1)
+            mark_at = now
 
         _LOGGER.debug("Running Desman phone unlock preflight for lock %s", lock_id)
         client = self._client
@@ -233,6 +255,7 @@ class DesmanBluetoothLock:
             _LOGGER.debug("Reusing persistent connection to Desman lock %s", lock_mac)
         if client is None and ble_device is None:
             raise _error("lock_out_of_range", lock_mac=lock_mac)
+        mark("prepare")
 
         # The ID2 enable packet only depends on the protocol config, which the
         # gather above has already resolved, so it can be in flight while the
@@ -266,6 +289,7 @@ class DesmanBluetoothLock:
                 raise _error("ble_connect_failed", error=type(err).__name__) from err
             self._client = client
             _LOGGER.debug("Connected persistently to Desman lock %s", lock_mac)
+        mark("connect")
 
         if protocol == "ID2":
             # The challenge command is the same cloud request either way; ask
@@ -275,6 +299,7 @@ class DesmanBluetoothLock:
             await self._async_id2_prepare(client, lock_mac, enable_task)
         else:
             secret_task = None
+        mark("handshake")
 
         secret_data = await self._async_prefetch_or_call(
             secret_task, lambda: self._api.async_open_door_secret(lock_id, lock_mac)
@@ -295,6 +320,7 @@ class DesmanBluetoothLock:
             f"0x{challenge_reply[2]:02X}" if len(challenge_reply) > 2 else "unknown",
             challenge_ack,
         )
+        mark("challenge")
         if challenge_ack != 0:
             raise _error("challenge_rejected", ack=challenge_ack)
         # LockBleUtils' default response-data mode passes the analyzer's data
@@ -342,6 +368,7 @@ class DesmanBluetoothLock:
         )
         if len(unlock_reply) < 8 or unlock_reply[2] != unlock_command[2]:
             raise _error("invalid_unlock_response")
+        mark("unlock")
         if unlock_ack != 0:
             raise _error("unlock_rejected", ack=unlock_ack)
 

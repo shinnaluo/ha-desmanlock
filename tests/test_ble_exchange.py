@@ -226,3 +226,46 @@ def test_the_switch_restores_the_sequential_behaviour():
         assert api.started("secret") > api.started("verify")
 
     asyncio.run(scenario())
+
+
+def test_diagnostics_report_the_phases_of_the_last_unlock():
+    # The timing is the only way to tell an early command from a coincidence
+    # without watching a live log, so it has to survive a normal press.
+    async def scenario() -> None:
+        client = _FakeClient()
+        api = _FakeApi()
+        lock = _lock(api, client)
+        await lock.async_unlock(_FakeDevice())
+        report = lock.diagnostics()
+        assert report["early_cloud_commands"] is True
+        assert report["protocol_cache"] == "ID2"
+        timing = report["last_unlock"]
+        for phase in ("prepare", "connect", "handshake", "challenge", "unlock"):
+            assert f"{phase}_ms" in timing, phase
+            assert timing[f"{phase}_ms"] >= 0
+        assert timing["total_ms"] >= timing["unlock_ms"]
+        assert "failed" not in timing
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_unlock_leaves_the_phases_it_reached():
+    async def scenario() -> None:
+        class _BrokenApi(_FakeApi):
+            async def async_id2_command_option(self, *_args, **_kwargs: object) -> dict:
+                raise RuntimeError("cloud says no")
+
+        client = _FakeClient()
+        lock = _lock(_BrokenApi(), client)
+        try:
+            await lock.async_unlock(_FakeDevice())
+        except Exception:
+            pass
+        else:
+            raise AssertionError("the unlock should have failed")
+        timing = lock.diagnostics()["last_unlock"]
+        assert timing["failed"] == 1.0
+        assert "handshake_ms" not in timing
+        assert timing["total_ms"] > 0
+
+    asyncio.run(scenario())
