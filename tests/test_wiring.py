@@ -194,3 +194,53 @@ def test_lock_services_accept_a_device_target():
     assert 'vol.Optional("device_id")' in init
     assert init.count("**SERVICE_TARGET_FIELDS") == len(lock_services)
     assert "def _lock_id_from_device_ids(" in init
+
+
+def test_early_cloud_commands_only_move_the_request_earlier():
+    # The three cloud packets fetched before the BLE step that consumes them
+    # only depend on data we already hold. Speculation must not change what is
+    # written to the lock or when: the same packet, in the same order, plus a
+    # fallback that requests it again if the early call failed.
+    assert const.BLE_EARLY_CLOUD_COMMANDS is True
+
+    source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
+    for early_call in (
+        "self._speculate(self._api.async_id2_enable_command(lock_mac, self._id2_cipher_state))",
+        "self._speculate(self._api.async_open_door_secret(lock_id, lock_mac))",
+        "self._speculate(self._api.async_id2_token_r1_command(lock_mac))",
+    ):
+        assert early_call in source, early_call
+    for fallback in (
+        "lambda: self._api.async_id2_enable_command(lock_mac, self._id2_cipher_state)",
+        "lambda: self._api.async_open_door_secret(lock_id, lock_mac)",
+        "lambda: self._api.async_id2_token_r1_command(lock_mac)",
+    ):
+        assert fallback in source, fallback
+
+    # The switch must short-circuit before creating a task, so flipping it
+    # restores the v0.6.10 ordering without touching anything else.
+    assert "if not BLE_EARLY_CLOUD_COMMANDS:" in source
+    assert "if not task.cancelled():" in source
+
+    # Unused speculation is cancelled on teardown instead of left running.
+    reset = source.split("async def _async_reset_connection", 1)[1].split("async def", 1)[0]
+    assert "self._cancel_speculation()" in reset
+    close = source.split("async def async_close", 1)[1].split("def _speculate", 1)[0]
+    assert "self._cancel_speculation()" in close
+
+    # The BLE write order is untouched: enable, then the 0x65/0x66 state
+    # machine, then token, then the challenge, then the unlock command.
+    assert 'await self._async_id2_exchange(client, enable, "enable")' in source
+    assert (
+        "await self._async_lock_open_id2(client, lock_mac)\n        await self._async_id2_authenticate(client, lock_mac, token_task)"
+        in source
+    )
+    order = [
+        "await self._async_id2_prepare(client, lock_mac, enable_task)",
+        "challenge_command = _command_bytes(secret_data)",
+        "challenge_reply = await self._async_write_and_wait(client, challenge_command)",
+        "unlock_command = _command_bytes(command_data)",
+        "unlock_reply = await self._async_write_and_wait(client, unlock_command)",
+    ]
+    offsets = [source.index(marker) for marker in order]
+    assert offsets == sorted(offsets), "BLE write order changed"

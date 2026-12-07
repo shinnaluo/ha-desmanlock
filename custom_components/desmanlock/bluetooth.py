@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .api import DesmanLockApiClient
-from .const import DOMAIN
+from .const import BLE_EARLY_CLOUD_COMMANDS, DOMAIN
 
 WRITE_CHARACTERISTIC = "0000ffe9-0000-1000-8000-00805f9b34fb"
 NOTIFY_CHARACTERISTIC = "0000ffe4-0000-1000-8000-00805f9b34fb"
@@ -68,6 +68,10 @@ class DesmanBluetoothLock:
         self._notify_client: Any | None = None
         self._pending_response: asyncio.Future[bytes] | None = None
         self._received = bytearray()
+        # Cloud packets started ahead of the BLE step that consumes them. They
+        # are cancelled if the exchange is torn down before any of them is
+        # awaited, so a failed press leaves no request running behind it.
+        self._speculative: set[asyncio.Task[dict[str, Any]]] = set()
 
     def update_data(
         self,
@@ -92,9 +96,52 @@ class DesmanBluetoothLock:
 
     async def async_close(self) -> None:
         """Close the persistent Bluetooth connection."""
+        self._cancel_speculation()
         client, self._client = self._client, None
         if client is not None and client.is_connected:
             await client.disconnect()
+
+    def _speculate(self, call: Any) -> asyncio.Task[dict[str, Any]] | None:
+        """Start a cloud call early, without waiting for its answer."""
+        if not BLE_EARLY_CLOUD_COMMANDS:
+            # Drop the coroutine we were handed instead of leaving it unawaited.
+            call.close()
+            return None
+        task: asyncio.Task[dict[str, Any]] = asyncio.create_task(call)
+        self._speculative.add(task)
+        task.add_done_callback(self._speculation_done)
+        return task
+
+    def _speculation_done(self, task: asyncio.Task[dict[str, Any]]) -> None:
+        """Forget a speculative call and swallow an exception nobody awaited."""
+        self._speculative.discard(task)
+        if not task.cancelled():
+            # Retrieving it here keeps the event loop quiet; a later await still
+            # re-raises the same exception, which _async_prefetch_or_call turns
+            # into a plain retry.
+            task.exception()
+
+    def _cancel_speculation(self) -> None:
+        """Drop speculative calls whose answer will not be used after all."""
+        for task in list(self._speculative):
+            task.cancel()
+        self._speculative.clear()
+
+    async def _async_prefetch_or_call(
+        self,
+        task: asyncio.Task[dict[str, Any]] | None,
+        call: Any,
+    ) -> dict[str, Any]:
+        """Take a speculative answer, or ask the cloud again if it failed."""
+        if task is None:
+            return await call()
+        try:
+            return await task
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.debug("Early cloud command failed, requesting it again", exc_info=True)
+            return await call()
 
     def _disconnected(self, client: DesmanBleakClient) -> None:
         """Forget a connection dropped by the lock."""
@@ -127,6 +174,7 @@ class DesmanBluetoothLock:
 
     async def _async_reset_connection(self) -> None:
         """Drop the cached client and close it if it is still connected."""
+        self._cancel_speculation()
         client, self._client = self._client, None
         self._notify_client = None
         self._pending_response = None
@@ -186,6 +234,16 @@ class DesmanBluetoothLock:
         if client is None and ble_device is None:
             raise _error("lock_out_of_range", lock_mac=lock_mac)
 
+        # The ID2 enable packet only depends on the protocol config, which the
+        # gather above has already resolved, so it can be in flight while the
+        # GATT link is being established (a second or more on a sleeping lock)
+        # instead of being fetched after it.
+        enable_task = (
+            self._speculate(self._api.async_id2_enable_command(lock_mac, self._id2_cipher_state))
+            if protocol == "ID2"
+            else None
+        )
+
         if client is None:
             _LOGGER.debug(
                 "Connecting to Desman lock: address=%s name=%s",
@@ -210,9 +268,17 @@ class DesmanBluetoothLock:
             _LOGGER.debug("Connected persistently to Desman lock %s", lock_mac)
 
         if protocol == "ID2":
-            await self._async_id2_prepare(client, lock_mac)
+            # The challenge command is the same cloud request either way; ask
+            # for it now so its round trip overlaps the ID2 handshake (three to
+            # six BLE exchanges) instead of following it.
+            secret_task = self._speculate(self._api.async_open_door_secret(lock_id, lock_mac))
+            await self._async_id2_prepare(client, lock_mac, enable_task)
+        else:
+            secret_task = None
 
-        secret_data = await self._api.async_open_door_secret(lock_id, lock_mac)
+        secret_data = await self._async_prefetch_or_call(
+            secret_task, lambda: self._api.async_open_door_secret(lock_id, lock_mac)
+        )
         challenge_command = _command_bytes(secret_data)
         _LOGGER.debug(
             "Sending BLE challenge command: length=%s command=0x%02X",
@@ -346,25 +412,45 @@ class DesmanBluetoothLock:
         )
         return protocol
 
-    async def _async_id2_prepare(self, client: Any, lock_mac: str) -> None:
+    async def _async_id2_prepare(
+        self,
+        client: Any,
+        lock_mac: str,
+        enable_task: asyncio.Task[dict[str, Any]] | None = None,
+    ) -> None:
         """Run the LockOpenId2 enable, activation and authentication tasks."""
         _LOGGER.debug(
             "Starting ID2 preparation: lock_mac=%s cipher_state=%s",
             lock_mac,
             self._id2_cipher_state,
         )
-        enable = _command_bytes(await self._api.async_id2_enable_command(lock_mac, self._id2_cipher_state))
+        enable_data = await self._async_prefetch_or_call(
+            enable_task, lambda: self._api.async_id2_enable_command(lock_mac, self._id2_cipher_state)
+        )
+        enable = _command_bytes(enable_data)
         await self._async_id2_exchange(client, enable, "enable")
         if not self._id2_cipher_state:
             return
 
+        # Same idea one step further down: the R1 challenge only needs the MAC,
+        # so it can be fetched while the 0x65/0x66 state machine runs. Its BLE
+        # write still happens last, in the original order.
+        token_task = self._speculate(self._api.async_id2_token_r1_command(lock_mac))
         await self._async_lock_open_id2(client, lock_mac)
-        await self._async_id2_authenticate(client, lock_mac)
+        await self._async_id2_authenticate(client, lock_mac, token_task)
         _LOGGER.debug("LockOpenId2 authentication completed for %s", lock_mac)
 
-    async def _async_id2_authenticate(self, client: Any, lock_mac: str) -> None:
+    async def _async_id2_authenticate(
+        self,
+        client: Any,
+        lock_mac: str,
+        token_task: asyncio.Task[dict[str, Any]] | None = None,
+    ) -> None:
         """Run Id2Helper.id2Authentication's 0x68/0x69 exchange."""
-        token_r1 = _command_bytes(await self._api.async_id2_token_r1_command(lock_mac))
+        token_data = await self._async_prefetch_or_call(
+            token_task, lambda: self._api.async_id2_token_r1_command(lock_mac)
+        )
+        token_r1 = _command_bytes(token_data)
         reply = await self._async_id2_exchange(client, token_r1, "token-r1")
         # The native OnXIAODILockId2Listener exposes the 32 binary response
         # bytes as a 64-character hexadecimal string before splitting it.

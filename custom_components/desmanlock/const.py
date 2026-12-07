@@ -41,6 +41,16 @@ RECORD_PAGE_SIZE_FALLBACK = 5
 # whatever we had.
 BATTERY_CURVE_POLL_INTERVAL = 12
 
+# Ask the cloud for the three Bluetooth packets whose content does not depend on
+# anything the lock still has to say (the ID2 enable packet, the challenge
+# command and the ID2 token request) at the moment the previous step starts, so
+# they arrive while the BLE handshake is still running instead of adding a cloud
+# round trip to it. Speculation only: every packet is still awaited in its
+# original order, and a speculative call that fails is simply made again.
+# Set to False to restore the v0.6.10 ordering (one cloud call, then one BLE
+# write, one after another) without touching any other code.
+BLE_EARLY_CLOUD_COMMANDS = True
+
 # The experimental LinkVisual camera platform (removed in v0.5.0) is not
 # registered: previewing a stream wakes the peephole camera and creates cloud
 # stream sessions, and the module depended on a private HA constant. The
