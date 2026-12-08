@@ -2,8 +2,9 @@
 # import Home Assistant itself, so a CI run installs HA here.
 #
 # homeassistant is pinned so a new HA release cannot turn the test job red on
-# its own; bump it together with the version validated locally. Nothing else is
+# its own, but to the version the integration actually runs on (Home Assistant
+# Container, Core 2026.12.0), so a core API change shows up here first. Nothing else is
 # needed: conftest.py registers the integration package without running its
 # __init__, so the bluetooth/usb requirement chain never loads.
-homeassistant==2026.2.3
+homeassistant==2026.12.0
 pytest>=8.0

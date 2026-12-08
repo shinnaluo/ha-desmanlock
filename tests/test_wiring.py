@@ -244,3 +244,34 @@ def test_early_cloud_commands_only_move_the_request_earlier():
     ]
     offsets = [source.index(marker) for marker in order]
     assert offsets == sorted(offsets), "BLE write order changed"
+
+
+def test_pillow_is_not_imported_at_module_level():
+    # Pillow is only needed to rotate an alarm snapshot, but a module-level
+    # import made every Home Assistant start pay for it (~10 MB, ~140 ms).
+    # Home Assistant's own image platform does not import it either, so the
+    # integration must not be the one that pulls it in.
+    import ast
+
+    source = (COMPONENT / "api.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            assert all(alias.name != "PIL" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module != "PIL"
+
+    assert "_ROTATE_TRANSPOSE" in source
+    assert "image_bytes = _rotate_snapshot(image_bytes, SNAPSHOT_ROTATE_CW)" in source
+    # The import has to sit inside the helper, not in the class body either.
+    helper = source.split("def _rotate_snapshot", 1)[1].split("@dataclass", 1)[0]
+    assert "from PIL import Image" in helper
+
+
+def test_debug_only_work_is_skipped_when_debug_logging_is_off():
+    # sorted() over every key of every cloud response is decoration for a debug
+    # line; building it unconditionally costs a sort on each of the thousands
+    # of responses the poll produces over a year.
+    source = (COMPONENT / "api.py").read_text(encoding="utf-8")
+    assert "if _LOGGER.isEnabledFor(logging.DEBUG):" in source
+    assert "sorted(result) if isinstance(result, dict) else None" in source

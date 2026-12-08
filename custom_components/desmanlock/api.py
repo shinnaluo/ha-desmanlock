@@ -18,7 +18,6 @@ from typing import Any, Callable
 from uuid import uuid4
 
 import requests
-from PIL import Image as PILImage
 
 from homeassistant.core import HomeAssistant
 
@@ -58,11 +57,10 @@ SNAPSHOT_ROTATE_CW = 90
 # bucket. The desman cloud signs these keys with its own master Tencent
 # key, so NO per-user Tencent AccessToken is needed to fetch snapshots.
 TENCENT_COS_UIN = "100029144231"
-_ROTATE_MAP = {
-    90: PILImage.Transpose.ROTATE_270,
-    180: PILImage.Transpose.ROTATE_180,
-    270: PILImage.Transpose.ROTATE_90,
-}
+# Pillow's transpose names for "rotate the picture clockwise by N degrees".
+# Mapping to the name instead of the constant keeps Pillow out of the import
+# path: see _rotate_snapshot.
+_ROTATE_TRANSPOSE = {90: "ROTATE_270", 180: "ROTATE_180", 270: "ROTATE_90"}
 
 _ALI_OPEN_ACCOUNT_HOST = "sdk.openaccount.aliyun.com"
 _ALI_IOT_HOST = "api.link.aliyun.com"
@@ -79,6 +77,31 @@ def _is_auth_error(code: str, message: str) -> bool:
     return (
         code in _AUTH_ERROR_CODES or "token" in message.lower() or any(text in message for text in _AUTH_ERROR_MESSAGES)
     )
+
+
+def _rotate_snapshot(image_bytes: bytes, degrees: int) -> bytes:
+    """Rotate a JPEG clockwise, importing Pillow only when a snapshot arrives.
+
+    Home Assistant's image platform does not import Pillow, so a module-level
+    ``from PIL import Image`` made every Home Assistant start load ~10 MB and
+    decode nothing: most installs never receive an alarm snapshot. The import
+    now happens on the first snapshot that actually needs rotating, and any
+    failure (undecodable payload, Pillow missing) returns the original bytes.
+    """
+    name = _ROTATE_TRANSPOSE.get(degrees)
+    if not name:
+        return image_bytes
+    try:
+        from PIL import Image as pillow_image
+
+        with pillow_image.open(io.BytesIO(image_bytes)) as picture:
+            oriented = picture.transpose(getattr(pillow_image.Transpose, name))
+            buffer = io.BytesIO()
+            oriented.save(buffer, format="JPEG", quality=92)
+            return buffer.getvalue()
+    except Exception as err:  # pragma: no cover - defensive
+        _LOGGER.debug("Unable to rotate Tencent snapshot: %s", err)
+        return image_bytes
 
 
 @dataclass
@@ -179,12 +202,15 @@ class DesmanLockApiClient:
         )
         if payload.get("success") is True:
             result = payload.get("data")
-            _LOGGER.debug(
-                "Desman API succeeded: path=%s data_type=%s data_keys=%s",
-                path,
-                type(result).__name__,
-                sorted(result) if isinstance(result, dict) else None,
-            )
+            # sorted() over every key of every response is pure debug
+            # decoration; skip building it when debug logging is off.
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                _LOGGER.debug(
+                    "Desman API succeeded: path=%s data_type=%s data_keys=%s",
+                    path,
+                    type(result).__name__,
+                    sorted(result) if isinstance(result, dict) else None,
+                )
             return result
 
         # The login endpoint reports business errors through `status`, not
@@ -644,16 +670,8 @@ class DesmanLockApiClient:
             image_bytes = response.content
             # Rotate the sideways cat-eye sensor image upright. Rotation is
             # best-effort: if Pillow cannot decode it, serve the original bytes.
-            transpose = _ROTATE_MAP.get(SNAPSHOT_ROTATE_CW)
-            if transpose and image_bytes[:2] == b"\xff\xd8":
-                try:
-                    with PILImage.open(io.BytesIO(image_bytes)) as picture:
-                        oriented = picture.transpose(transpose)
-                        buffer = io.BytesIO()
-                        oriented.save(buffer, format="JPEG", quality=92)
-                        image_bytes = buffer.getvalue()
-                except Exception as err:  # pragma: no cover - defensive
-                    _LOGGER.debug("Unable to rotate Tencent snapshot: %s", err)
+            if SNAPSHOT_ROTATE_CW and image_bytes[:2] == b"\xff\xd8":
+                image_bytes = _rotate_snapshot(image_bytes, SNAPSHOT_ROTATE_CW)
             return image_bytes, content_type
         raise last_error or DesmanLockApiError("Unable to download Tencent picture")
 

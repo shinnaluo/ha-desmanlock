@@ -258,3 +258,20 @@ def test_hold_zero_disables_the_local_window():
     )
 
     assert state == (False, "cloud_record")
+
+
+def test_parse_log_datetime_agrees_with_strptime_on_every_format():
+    # The fast path (fromisoformat) has to accept exactly what the old
+    # strptime list accepted, including odd shapes that fall through to it.
+    from datetime import datetime
+
+    for text, fmt in (
+        ("2026-12-06 09:30:15", "%Y-%m-%d %H:%M:%S"),
+        ("2026-12-06 09:30", "%Y-%m-%d %H:%M"),
+        ("2026-12-06", "%Y-%m-%d"),
+        ("2026-12-06 09:30:15 ", "%Y-%m-%d %H:%M:%S"),
+        (" 2026-12-06", "%Y-%m-%d"),
+    ):
+        assert helpers.parse_log_datetime(text) == datetime.strptime(text.strip(), fmt)  # noqa: DTZ007
+    for junk in ("", "   ", "2026/12/06", "昨天", "2026-13-45"):
+        assert helpers.parse_log_datetime(junk) is None
