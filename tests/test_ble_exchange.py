@@ -30,10 +30,8 @@ def _load_ble() -> types.ModuleType:
     class _BleakClient:
         pass
 
-    class _BleakScanner:
-        @staticmethod
-        async def find_device_by_filter(_filter: object, timeout: float) -> None:
-            return None
+    class _OutOfSlotsError(Exception):
+        """Stands in for bleak_retry_connector's proxy slot error."""
 
     async def _establish_connection(**_kwargs: object) -> object:
         return None
@@ -41,8 +39,12 @@ def _load_ble() -> types.ModuleType:
     class _ApiClient:
         pass
 
-    _stub("bleak", BleakClient=_BleakClient, BleakScanner=_BleakScanner)
-    _stub("bleak_retry_connector", establish_connection=_establish_connection)
+    _stub("bleak", BleakClient=_BleakClient)
+    _stub(
+        "bleak_retry_connector",
+        establish_connection=_establish_connection,
+        BleakOutOfConnectionSlotsError=_OutOfSlotsError,
+    )
     _stub(
         "homeassistant.components.bluetooth",
         async_ble_device_from_address=lambda *_args, **_kwargs: None,
@@ -63,6 +65,7 @@ def _load_ble() -> types.ModuleType:
 
 
 ble = _load_ble()
+ble_retry = sys.modules["bleak_retry_connector"]
 
 
 def _frame(command_id: int, ack: int, data: bytes = b"") -> bytes:
@@ -267,5 +270,75 @@ def test_a_failed_unlock_leaves_the_phases_it_reached():
         assert timing["failed"] == 1.0
         assert "handshake_ms" not in timing
         assert timing["total_ms"] > 0
+
+    asyncio.run(scenario())
+
+
+def test_a_full_proxy_slot_is_reported_as_its_own_error():
+    # Every ESPHome proxy has a fixed number of concurrent connections. The
+    # library reports a full slot as a plain connect failure, which reads as
+    # "the lock is asleep" and sends the user to the door for nothing.
+    async def scenario() -> None:
+        client = _FakeClient()
+        api = _FakeApi()
+        lock = _lock(api, client)
+        lock._client = None
+
+        async def _no_slot(**_kwargs: object) -> object:
+            raise ble_retry.BleakOutOfConnectionSlotsError("no free slot")
+
+        ble.establish_connection = _no_slot
+        try:
+            await lock.async_unlock(_FakeDevice())
+        except ble.HomeAssistantError as err:
+            assert err.translation_key == "ble_no_slots"
+        else:
+            raise AssertionError("a full proxy slot was swallowed")
+
+    asyncio.run(scenario())
+
+
+def test_locate_waits_for_an_advertisement_that_arrives_after_the_press():
+    # The keypad wakes the lock, the proxy forwards the advertisement a
+    # moment later: a lookup that only asks once fails right at the door.
+    async def scenario() -> None:
+        lock = ble.DesmanBluetoothLock(
+            object(),
+            _FakeApi(),
+            {"lockId": "42", "lockMac": "AA:BB:CC:DD:EE:FF"},
+            {},
+            {},
+        )
+        calls = {"count": 0}
+
+        def _late_lookup(_hass: object, _lock_mac: str) -> object | None:
+            calls["count"] += 1
+            return _FakeDevice() if calls["count"] > 6 else None
+
+        ble._find_desman_device = _late_lookup
+        device = await lock._async_locate_device(None, "AA:BB:CC:DD:EE:FF")
+        assert device is not None
+        assert calls["count"] > 6
+
+    asyncio.run(scenario())
+
+
+def test_locate_gives_up_within_the_grace_window():
+    async def scenario() -> None:
+        lock = ble.DesmanBluetoothLock(
+            object(),
+            _FakeApi(),
+            {"lockId": "42", "lockMac": "AA:BB:CC:DD:EE:FF"},
+            {},
+            {},
+        )
+        ble._find_desman_device = lambda _hass, _mac: None
+        ble.ADV_GRACE_SECONDS = 0.12
+        started = asyncio.get_running_loop().time()
+        try:
+            assert await lock._async_locate_device(None, "AA:BB:CC:DD:EE:FF") is None
+        finally:
+            ble.ADV_GRACE_SECONDS = 1.2
+        assert asyncio.get_running_loop().time() - started < 0.6
 
     asyncio.run(scenario())

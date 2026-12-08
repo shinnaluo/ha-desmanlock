@@ -202,6 +202,9 @@
     "ble_connect_failed": {
       "message": "The Bluetooth connection to the lock failed ({error}). Wake its keypad and try again."
     },
+    "ble_no_slots": {
+      "message": "The Bluetooth proxy has no free connection slot for this lock. Raise the proxy's connection count or add another Bluetooth proxy."
+    },
     "ble_transport_error": {
       "message": "The Bluetooth exchange with the lock failed ({error}). Wake its keypad and try again."
     },

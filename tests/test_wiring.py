@@ -67,14 +67,20 @@ def test_diagnostics_redacts_credentials():
     assert {"token", "accessToken", "sessionId"} <= TO_REDACT
 
 
-def test_ble_lookup_scans_when_home_assistant_has_no_cached_device():
-    # A sleeping lock is usually in neither the known-device cache nor the
-    # advertisement cache, so an active scan must be reachable while running
-    # inside Home Assistant (not only when hass is None).
+def test_ble_lookup_never_scans_through_the_habluetooth_wrapper():
+    # Inside Home Assistant bleak.BleakScanner is habluetooth's wrapper: its
+    # find_device_by_filter is one sweep of the already-discovered devices that
+    # ignores its timeout and can even return a non-connectable address.
+    # "Scanning" through it was dead time disguised as a 20 second scan; the
+    # lookup now asks the manager for connectable adverts only and waits a
+    # bounded moment for a just-woken lock to appear.
     source = (COMPONENT / "bluetooth.py").read_text(encoding="utf-8")
 
-    assert "ble_device is None and self._hass is None" not in source
-    assert "return await async_find_desman_device(lock_mac)" in source
+    assert "async_find_desman_device" not in source
+    assert "BleakScanner.find_device_by_filter" not in source
+    assert "from bleak import BleakClient\n" in source
+    assert "bluetooth.async_ble_device_from_address(hass, lock_mac, connectable=True)" in source
+    assert "ADV_GRACE_SECONDS" in source
     assert "async def _async_locate_device(" in source
 
 

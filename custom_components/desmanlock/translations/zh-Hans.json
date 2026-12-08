@@ -174,6 +174,7 @@
     "id2_step_failed": {"message": "ID2 步骤 {step} 失败，门锁应答码 {ack}。"},
     "ble_no_response": {"message": "门锁没有回应蓝牙命令，请先唤醒键盘再试。"},
     "ble_connect_failed": {"message": "蓝牙连接门锁失败（{error}），请先唤醒键盘再试。"},
+    "ble_no_slots": {"message": "蓝牙代理没有空闲连接槽位，无法连接门锁。请提高代理允许的连接数（ESPHome 为 connection_slots），或增加一个蓝牙代理。"},
     "ble_transport_error": {"message": "与门锁的蓝牙交互失败（{error}），请先唤醒键盘再试。"},
     "missing_command": {"message": "云端返回内容里没有命令字段。"},
     "invalid_command_hex": {"message": "云端返回的命令不是合法的十六进制数据。"},

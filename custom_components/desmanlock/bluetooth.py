@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Any
 
-from bleak import BleakClient, BleakScanner
+from bleak import BleakClient
 from bleak_retry_connector import establish_connection
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
@@ -16,14 +16,34 @@ from homeassistant.exceptions import HomeAssistantError
 from .api import DesmanLockApiClient
 from .const import BLE_EARLY_CLOUD_COMMANDS, DOMAIN
 
+try:  # pragma: no cover - depends on the installed library release
+    from bleak_retry_connector import BleakOutOfConnectionSlotsError
+except ImportError:  # older releases report a full proxy slot as a plain error
+
+    class BleakOutOfConnectionSlotsError(Exception):
+        """Placeholder so the proxy-slot branch below stays importable."""
+
+
 WRITE_CHARACTERISTIC = "0000ffe9-0000-1000-8000-00805f9b34fb"
 NOTIFY_CHARACTERISTIC = "0000ffe4-0000-1000-8000-00805f9b34fb"
 RESPONSE_TIMEOUT = 15
-# Keep a failed unlock responsive: the button call blocks until both the
-# connection attempt and the scan have finished, so long timeouts turn into a
-# two-minute stall with no feedback in the UI.
-CONNECTION_TIMEOUT = 30
-SCAN_TIMEOUT = 20
+# Keep a failed unlock responsive: the button call blocks until every connect
+# attempt has finished, so a long per-attempt timeout multiplied by the retry
+# count turns a sleeping lock into a minute-long stall with no feedback in the
+# UI. Over a Bluetooth proxy a wake-on-touch lock either connects within a
+# couple of seconds or the advertisement is not there at all, so a short
+# timeout with two attempts covers the real cases; pressing again is cheap.
+CONNECTION_TIMEOUT = 15
+CONNECT_ATTEMPTS = 2
+# Home Assistant's bluetooth manager only knows a lock while an advertisement
+# for it is inside its history. The lock starts advertising the moment the
+# keypad is touched, and an ESPHome proxy needs a moment to receive it and
+# forward it over Wi-Fi, so a press that lands just before the advertisement
+# would otherwise fail instantly as "out of range". Waiting this long for the
+# advertisement costs nothing in the normal case (it is already cached) and
+# avoids the "press twice" experience.
+ADV_GRACE_SECONDS = 1.2
+ADV_POLL_INTERVAL = 0.05
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -98,6 +118,9 @@ class DesmanBluetoothLock:
             "has_detail": bool(self._detail),
             "cipher_state_ready": self._id2_cipher_state,
             "early_cloud_commands": BLE_EARLY_CLOUD_COMMANDS,
+            "connect_attempts": CONNECT_ATTEMPTS,
+            "connect_timeout_s": CONNECTION_TIMEOUT,
+            "adv_grace_s": ADV_GRACE_SECONDS,
             "protocol_cache": None if self._protocol_cache is None else self._protocol_cache[2],
             "last_unlock": dict(self._last_timing),
         }
@@ -225,9 +248,9 @@ class DesmanBluetoothLock:
         # None of these three needs the GATT link and none of them needs another
         # one's answer, so they run together: the cloud preflight, the protocol
         # config (served from cache unless the firmware changed) and the device
-        # lookup - including an active scan. Run one after another as before,
-        # every press paid two cloud round trips *before* it even started
-        # scanning, and a cache miss then added the full SCAN_TIMEOUT on top.
+        # lookup - including the short wait for a fresh advertisement. Run one
+        # after another as before, every press paid two cloud round trips
+        # *before* it even started looking for the lock.
         if client is None:
             locate = self._async_locate_device(ble_device, lock_mac)
         else:
@@ -279,7 +302,17 @@ class DesmanBluetoothLock:
                     device=ble_device,
                     name=f"Desman lock {lock_mac}",
                     disconnected_callback=self._disconnected,
+                    # Two attempts instead of the library's four: each attempt
+                    # costs the full CONNECTION_TIMEOUT on a lock that never
+                    # answers, and four of them read as a frozen button.
+                    max_attempts=CONNECT_ATTEMPTS,
                 )
+            except BleakOutOfConnectionSlotsError as err:
+                # Specific to Bluetooth proxies: every ESPHome proxy has a
+                # fixed number of concurrent connections, and a full slot is
+                # reported as a plain connect failure otherwise.
+                _LOGGER.warning("Desman lock %s: the Bluetooth proxy has no free connection slot", lock_mac)
+                raise _error("ble_no_slots") from err
             except Exception as err:
                 # A sleeping or out-of-range lock is a normal failure, not a
                 # bug: a warning with the error type is enough, the traceback
@@ -373,35 +406,39 @@ class DesmanBluetoothLock:
             raise _error("unlock_rejected", ack=unlock_ack)
 
     async def _async_locate_device(self, ble_device: Any | None, lock_mac: str) -> Any | None:
-        """Return a connectable device from HA's caches, else scan for one."""
+        """Return a connectable device from HA's manager, waiting briefly for an ad.
+
+        Inside Home Assistant ``bleak.BleakScanner`` is replaced by
+        ``habluetooth``'s wrapper, whose ``find_device_by_filter`` is a single
+        sweep of the already-discovered devices: it never starts a scan and
+        ignores its timeout. A lock therefore appears here only if some
+        scanner - the local adapter or an ESPHome proxy - has forwarded an
+        advertisement for it recently. Waiting ``ADV_GRACE_SECONDS`` for that
+        advertisement is the only thing an integration can actually do: the
+        proxies scan continuously on their own.
+        """
         if ble_device is not None:
             return ble_device
         if self._hass is None:
             return None
-        ble_device = bluetooth.async_ble_device_from_address(self._hass, lock_mac, connectable=True)
-        if ble_device is not None:
-            return ble_device
-        ble_device = _ha_device_by_lock_name(self._hass, lock_mac)
-        if ble_device is not None:
-            return ble_device
-        # Home Assistant's device cache only holds locks its own scanners have
-        # seen, and its advertisement cache only what was broadcast recently.
-        # A Desman lock sleeps until it is touched, so both are usually empty
-        # even when the lock is right next to the host. Falling through here
-        # used to raise "out of range" without ever scanning; scan actively
-        # instead (habluetooth backs BleakScanner while the bluetooth
-        # integration is loaded).
+        found = _find_desman_device(self._hass, lock_mac)
+        if found is not None:
+            return found
         _LOGGER.debug(
-            "Scanning up to %s seconds for Desman lock %s (name suffix %s)",
-            SCAN_TIMEOUT,
+            "Desman lock %s has no advertisement yet (name suffix %s), waiting up to %ss",
             lock_mac,
             _lock_name_suffix(lock_mac),
+            ADV_GRACE_SECONDS,
         )
-        try:
-            return await async_find_desman_device(lock_mac)
-        except Exception as err:  # noqa: BLE001 - scan failure is not fatal here
-            _LOGGER.debug("Active scan for Desman lock %s failed: %s", lock_mac, err)
-            return None
+        deadline = monotonic() + ADV_GRACE_SECONDS
+        while monotonic() < deadline:
+            await asyncio.sleep(ADV_POLL_INTERVAL)
+            found = _find_desman_device(self._hass, lock_mac)
+            if found is not None:
+                _LOGGER.debug("Desman lock %s advertised after waiting", lock_mac)
+                return found
+        _LOGGER.debug("No advertisement for Desman lock %s arrived", lock_mac)
+        return None
 
     async def _async_protocol(self, lock_mac: str) -> str:
         """Select the app protocol from current device capabilities."""
@@ -666,17 +703,18 @@ def _lock_name_suffix(lock_mac: str) -> str:
     return lock_mac.replace(":", "").replace("-", "")[-4:].lower()
 
 
-async def async_find_desman_device(lock_mac: str, timeout: float = SCAN_TIMEOUT) -> Any | None:
-    """Find a lock by MAC on Linux or LOCK_xxxx name on CoreBluetooth."""
-    return await BleakScanner.find_device_by_filter(
-        lambda device, advertisement: _matches_lock_advertisement(
-            lock_mac,
-            device.address,
-            advertisement.local_name or device.name,
-            advertisement.rssi,
-        ),
-        timeout=timeout,
-    )
+def _find_desman_device(hass: HomeAssistant, lock_mac: str) -> Any | None:
+    """Return a connectable device for the lock from HA's bluetooth manager.
+
+    ``connectable=True`` is the point of this call: the manager keeps a
+    separate history for advertisements that came from a source able to open
+    a connection (a local adapter or a Bluetooth proxy). Taking a device from
+    the non-connectable history yields an address no proxy will connect to.
+    """
+    ble_device = bluetooth.async_ble_device_from_address(hass, lock_mac, connectable=True)
+    if ble_device is not None:
+        return ble_device
+    return _ha_device_by_lock_name(hass, lock_mac)
 
 
 def _matches_lock_advertisement(
@@ -689,13 +727,12 @@ def _matches_lock_advertisement(
     normalized_address = address.upper().replace("-", ":")
     normalized_name = (name or "").lower()
     matched = normalized_address == lock_mac.upper() or normalized_name == (f"lock_{_lock_name_suffix(lock_mac)}")
-    if normalized_name.startswith("lock_") or matched:
+    if matched:
         _LOGGER.debug(
-            "Observed Desman BLE candidate: address=%s name=%s rssi=%s matched=%s",
+            "Matched Desman BLE advertisement: address=%s name=%s rssi=%s",
             address,
             name,
             rssi,
-            matched,
         )
     return matched
 
