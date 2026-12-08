@@ -143,9 +143,11 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          # Home Assistant 2026.x requires 3.13; the lint job above stays on
-          # 3.12 because ruff does not care.
-          python-version: "3.13"
+          # Home Assistant 2026.3 and later require Python >= 3.14.2, so the
+          # test job has to run 3.14 or the pinned core version cannot even be
+          # installed (it failed exactly like that with 3.13). The lint job
+          # above stays on 3.12 because ruff does not care.
+          python-version: "3.14"
 
       - name: Install test dependencies
         run: python -m pip install -r requirements-test.txt
