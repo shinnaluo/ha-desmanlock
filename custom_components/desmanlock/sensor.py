@@ -10,11 +10,18 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, PERCENTAGE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .coordinator import DesmanLockDataUpdateCoordinator
 from .entity import DesmanLockEntity, entity_identity, entity_unique_id
 from .helpers import extract_open_user, latest_open_time_record, latest_open_user_record
+
+
+# Fields the cloud uses for the small (peephole camera) battery. The newer
+# payload calls it "catBatteryPercentage", older ones "cateyeBattery".
+_SMALL_BATTERY_KEYS = ("catBatteryPercentage", "cateyeBattery")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -42,31 +49,21 @@ SENSORS: tuple[DesmanSensorEntityDescription, ...] = (
             )
         ),
     ),
+    # One sensor for one battery. The cloud reports the same cell twice: as a
+    # current value in the detail payload ("catBatteryPercentage", named after
+    # the peephole camera) and as a daily history curve
+    # ("smallBatteryPercentList"). Those two used to be two sensors, so a
+    # dashboard showed the same battery twice, usually with one of them stuck
+    # at "unknown" depending on which field the firmware fills in. The current
+    # value wins, the curve is the fallback and is published as attributes.
     DesmanSensorEntityDescription(
         key="small_battery_percentage",
         translation_key="small_battery_percentage",
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.BATTERY,
-        value_fn=lambda coordinator: _as_percent(_battery_curve_percentage(coordinator, "small")),
-        exists_fn=lambda coordinator: _battery_curve_has_data(coordinator, "small"),
-    ),
-    DesmanSensorEntityDescription(
-        key="cateye_battery_percentage",
-        translation_key="cateye_battery_percentage",
-        native_unit_of_measurement=PERCENTAGE,
-        device_class=SensorDeviceClass.BATTERY,
-        value_fn=lambda coordinator: _as_percent(
-            _first_value(
-                _detail_and_config(coordinator),
-                coordinator.data.get("detail", {}),
-                "catBatteryPercentage",
-            )
-        ),
-        exists_fn=lambda coordinator: _has_any_value(
-            _detail_and_config(coordinator),
-            coordinator.data.get("detail", {}),
-            keys=("catBatteryPercentage", "cateyeBattery"),
-        ),
+        value_fn=lambda coordinator: _small_battery_percent(coordinator),
+        attributes_fn=lambda coordinator: _small_battery_curve_attributes(coordinator),
+        exists_fn=lambda coordinator: _small_battery_reported(coordinator),
     ),
     DesmanSensorEntityDescription(
         key="battery_status",
@@ -203,6 +200,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up Desman Lock sensors."""
     coordinator: DesmanLockDataUpdateCoordinator = entry.runtime_data
+    _migrate_merged_battery_entity(hass, str(coordinator.lock_id))
     added_keys: set[str] = set()
 
     def add_available_sensors() -> None:
@@ -306,6 +304,75 @@ def _battery_curve_has_data(coordinator: DesmanLockDataUpdateCoordinator, batter
     """Return whether this battery curve was reported by the lock."""
     curve = coordinator.data.get("battery_curve") or {}
     return isinstance(curve.get(f"{battery_type}BatteryPercentList"), list)
+
+
+def _small_battery_percent(coordinator: DesmanLockDataUpdateCoordinator) -> float | int | None:
+    """Return the small battery level from the current value, else the curve."""
+    current = _as_percent(
+        _first_value(
+            _detail_and_config(coordinator),
+            coordinator.data.get("detail", {}),
+            *_SMALL_BATTERY_KEYS,
+        )
+    )
+    if current is not None:
+        return current
+    return _as_percent(_battery_curve_percentage(coordinator, "small"))
+
+
+def _small_battery_reported(coordinator: DesmanLockDataUpdateCoordinator) -> bool:
+    """Return whether the lock reports a small battery at all."""
+    if _has_any_value(
+        _detail_and_config(coordinator),
+        coordinator.data.get("detail", {}),
+        keys=_SMALL_BATTERY_KEYS,
+    ):
+        return True
+    return _battery_curve_has_data(coordinator, "small")
+
+
+def _small_battery_curve_attributes(coordinator: DesmanLockDataUpdateCoordinator) -> dict[str, Any] | None:
+    """Return the small battery history as attributes of the battery sensor."""
+    curve = coordinator.data.get("battery_curve") or {}
+    records = curve.get("smallBatteryPercentList")
+    if not isinstance(records, list):
+        return None
+    points = [
+        {"date": record.get("date"), "percent": _as_percent(record.get("percent"))}
+        for record in records
+        if isinstance(record, dict) and record.get("percent") not in (None, "")
+    ]
+    if not points:
+        return None
+    points.sort(key=lambda point: str(point.get("date") or ""))
+    return {
+        "small_battery_curve": points,
+        "small_battery_curve_start": points[0]["date"],
+        "small_battery_curve_end": points[-1]["date"],
+    }
+
+
+def _migrate_merged_battery_entity(hass: HomeAssistant, lock_id: str) -> None:
+    """Fold the removed peephole battery entity into the surviving one.
+
+    Up to 0.6.14 the same cell appeared as both "小电池电量" and "猫眼电量".
+    Both unique IDs may already be in the entity registry, so merely dropping
+    the description would leave a permanently unavailable entity behind.
+    Renaming keeps the entity ID, name override and history of the row the
+    user actually has; when both rows exist the duplicate is removed.
+    """
+    if not lock_id:
+        return
+    registry = er.async_get(hass)
+    legacy_unique_id = entity_unique_id(lock_id, "cateye_battery_percentage")
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, legacy_unique_id)
+    if entity_id is None:
+        return
+    surviving_unique_id = entity_unique_id(lock_id, "small_battery_percentage")
+    if registry.async_get_entity_id("sensor", DOMAIN, surviving_unique_id) is None:
+        registry.async_update_entity(entity_id, new_unique_id=surviving_unique_id)
+        return
+    registry.async_remove(entity_id)
 
 
 def _has_any_value(*sources: Any, keys: tuple[str, ...]) -> bool:
